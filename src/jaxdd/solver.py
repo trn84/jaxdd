@@ -1754,6 +1754,29 @@ def _noise_step(y, logs, bounds, s, ion, Vt, g_frac, bernoulli_name="exact"):
 _poisson_ion_jac = jax.vmap(jax.jacfwd(_poisson_row, argnums=(8, 9)), in_axes=_P_AXES)
 
 
+def _twice(args):
+    return [jnp.concatenate([a, a]) for a in args]
+
+
+@jax.custom_batching.custom_vmap
+def _tridiagonal(lo, mid, up, rhs):
+    """JAX's tridiagonal solve (`rhs` points × 1), a system alone solved as a batch of two: on
+    an NVIDIA GPU its solve of a single system loses its digits at some sizes, that of a batch
+    does not (docs/solver.md, "Why a Poisson-only start")."""
+    two = _twice([a[None] for a in (lo, mid, up, rhs)])
+    return jax.vmap(jax.lax.linalg.tridiagonal_solve)(*two)[0]
+
+
+@_tridiagonal.def_vmap
+def _tridiagonal_vmap(axis_size, in_batched, *args):
+    args = [a if batched else jnp.broadcast_to(a, (axis_size, *a.shape))
+            for a, batched in zip(args, in_batched, strict=True)]  # fmt: skip
+    solve = jax.vmap(jax.lax.linalg.tridiagonal_solve)
+    if axis_size == 1:  # a batch of one is a single system to JAX
+        return solve(*_twice(args))[:1], True
+    return solve(*args), True
+
+
 def _poisson_delta(full, s, ion, Vt, coupled=True):
     """Newton's step in the potential of Poisson's equation alone at `full` (NP + 2 × 3): the
     densities follow the potential, the mobile ions' normalisations are re-fitted to it
@@ -1775,7 +1798,7 @@ def _poisson_delta(full, s, ion, Vt, coupled=True):
     F = _poisson_val(V[:-2], V[1:-1], V[2:], *args)
     lo, mid, up = _poisson_jac(V[:-2], V[1:-1], V[2:], *args)
     lo, up = lo.at[0].set(0.0), up.at[-1].set(0.0)
-    dV = jax.lax.linalg.tridiagonal_solve(lo, mid, up, -F[:, None])[:, 0]
+    dV = _tridiagonal(lo, mid, up, -F[:, None])[:, 0]
     cap = STEP_CAPS[0] * Vt
     if not coupled:
         return jnp.clip(dV, -cap, cap)
@@ -1789,7 +1812,7 @@ def _poisson_delta(full, s, ion, Vt, coupled=True):
     # One column at a time: on a GPU a batched solve of several right-hand sides at once takes
     # 150 times one of a single one (JAX 0.12, cuSPARSE; docs/solver.md).
     XU = jnp.concatenate(
-        [jax.lax.linalg.tridiagonal_solve(lo, mid, up, U[:, k, None]) for k in range(U.shape[1])],
+        [_tridiagonal(lo, mid, up, U[:, k, None]) for k in range(U.shape[1])],
         axis=-1,
     )
     z = jnp.linalg.solve(D + jnp.diag(_held(ion)) - W @ XU, -constraints(V[1:-1], logs) - W @ dV)

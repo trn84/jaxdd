@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import warnings
 
 import jax
@@ -1134,7 +1135,7 @@ def _traced(*trees) -> bool:
 
 
 def solve_batch(batch, voltages, tol=1e-10, max_iter=60, first_max_iter=6,
-                bernoulli_name="exact", strict=False, devices=None):  # fmt: skip
+                bernoulli_name="exact", strict=False, devices=None, between=0):  # fmt: skip
     """J-V curves of a batch (`prepare`) at `voltages`: `(J, converged, iterations)`, each
     batch × voltages, in the order of `voltages`.
 
@@ -1154,16 +1155,21 @@ def solve_batch(batch, voltages, tol=1e-10, max_iter=60, first_max_iter=6,
     `devices`: the accelerators the batch is split across, each solving its share in one
     process (docs/hardware.md); by default every local device of JAX's backend, so all the GPUs
     a process sees (`CUDA_VISIBLE_DEVICES` chooses). Not split where `batch` or `voltages` are
-    traced."""
+    traced.
+    `between`: the devices with a voltage that did not converge are solved once more with that
+    many voltages put between each two neighbouring ones, equally spaced, and take from it the
+    voltages that failed and converge so: a voltage far from the last converged one can be out
+    of Newton's reach, which smaller steps are not (docs/solver.md). 0, the default: no such
+    pass; none either where `batch` or `voltages` are traced."""
     voltages = jnp.asarray(voltages, dtype=float)
     mesh = None if _traced(batch, voltages) else _mesh(devices)
     with _quiet():
         return _passes(batch, voltages, tol, max_iter, first_max_iter, bernoulli_name, strict,
-                       mesh)  # fmt: skip
+                       mesh, between=between)  # fmt: skip
 
 
 def solve_states(batch, voltages=0.0, tol=1e-10, max_iter=60, first_max_iter=6,
-                 bernoulli_name="exact", strict=False, devices=None):  # fmt: skip
+                 bernoulli_name="exact", strict=False, devices=None, between=0):  # fmt: skip
     """The steady states of a batch (`prepare`) at `voltages` (one or several, internal) and
     what photoluminescence measures of them, as `solver.solve_state` per device: a dict of
     `V`, `n`, `p`, `qfls`, `anion`, `cation` (batch × voltages × NP + 2; `V` in its gauge),
@@ -1177,8 +1183,8 @@ def solve_states(batch, voltages=0.0, tol=1e-10, max_iter=60, first_max_iter=6,
     mesh = None if _traced(batch, voltages) else _mesh(devices)
     with _quiet():
         J, ok, its, full, voc, plqy, ions = _passes(
-            batch, voltages, tol, max_iter, first_max_iter, bernoulli_name, strict, mesh, True
-        )
+            batch, voltages, tol, max_iter, first_max_iter, bernoulli_name, strict, mesh,
+            states=True, between=between)  # fmt: skip
     n, p = jnp.exp(full[..., 1]), jnp.exp(full[..., 2])
     ni2 = batch["rec"]["ni2"][:, None, :]
     qfls = jnp.log(n * p / ni2)
@@ -1192,17 +1198,40 @@ def solve_states(batch, voltages=0.0, tol=1e-10, max_iter=60, first_max_iter=6,
 
 
 def _passes(batch, voltages, tol, max_iter, first_max_iter, bernoulli_name, strict, mesh=None,
-            states=False):  # fmt: skip
-    """`solve_batch`'s one or two passes: `_solve_batch`'s outputs."""
-    run = functools.partial(_run, voltages=voltages, tol=tol, bernoulli_name=bernoulli_name,
-                            strict=strict, mesh=mesh, states=states)  # fmt: skip
-    if first_max_iter is None or first_max_iter >= max_iter or _traced(batch, voltages):
-        return run(batch, max_iter=max_iter, start_iter=max_iter)
-    out = run(batch, max_iter=first_max_iter, start_iter=max_iter)
-    idx, padded = _stragglers(out[1])
-    if idx.size == 0:
+            states=False, between=0):  # fmt: skip
+    """`solve_batch`'s one or two passes, and with `between` the one through voltages between:
+    `_solve_batch`'s outputs."""
+    run = functools.partial(_run, tol=tol, bernoulli_name=bernoulli_name, strict=strict,
+                            mesh=mesh, states=states)  # fmt: skip
+    traced = _traced(batch, voltages)
+    if first_max_iter is None or first_max_iter >= max_iter or traced:
+        out = run(batch, voltages, max_iter=max_iter, start_iter=max_iter)
+    else:
+        out = run(batch, voltages, max_iter=first_max_iter, start_iter=max_iter)
+        idx, padded = _stragglers(out[1])
+        if idx.size:
+            part = jax.tree_util.tree_map(lambda leaf: leaf[padded], batch)
+            again = run(part, voltages, max_iter=max_iter, start_iter=max_iter)
+            n = idx.size
+            out = tuple(a.at[idx].set(b[:n]) for a, b in zip(out, again, strict=True))
+    if not between or traced:
         return out
+    # The devices with a voltage still not converged, on the voltages and `between` more in each
+    # gap; of that pass each takes the voltages that had failed and converge in it.
+    idx, padded = _stragglers(out[1])
+    knots = np.unique(np.asarray(voltages))
+    if idx.size == 0 or knots.size < 2:
+        return out
+    fine = np.concatenate([np.linspace(lo, hi, between + 1, endpoint=False)
+                           for lo, hi in itertools.pairwise(knots)] + [knots[-1:]])  # fmt: skip
+    at = np.searchsorted(knots, np.asarray(voltages)) * (between + 1)  # the voltages' in `fine`
     part = jax.tree_util.tree_map(lambda leaf: leaf[padded], batch)
-    again = run(part, max_iter=max_iter, start_iter=max_iter)
+    again = run(part, jnp.asarray(fine), max_iter=max_iter, start_iter=max_iter)
     n = idx.size
-    return tuple(a.at[idx].set(b[:n]) for a, b in zip(out, again, strict=True))
+    better = ~np.asarray(out[1])[idx] & np.asarray(again[1])[:n][:, at]
+
+    def merged(a, b):
+        mask = jnp.asarray(better.reshape(better.shape + (1,) * (a.ndim - 2)))
+        return a.at[idx].set(jnp.where(mask, b[:n][:, at], a[idx]))
+
+    return tuple(merged(a, b) for a, b in zip(out, again, strict=True))

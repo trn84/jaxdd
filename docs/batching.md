@@ -90,6 +90,15 @@ What helps, cheapest first:
 
 A lane that reaches `max_iter` is flagged in `converged`, whichever pass it was in.
 
+**A pass through voltages between** (`between=k`, off by default). A voltage far from the last
+converged one can be out of Newton's reach where smaller steps are not
+([solver.md](solver.md), "Why only a converged solution is carried on"). With `between=k` the
+devices that still have a voltage not converged are solved once more, together, on the
+voltages with `k` more in each gap (equally spaced), and take from that pass the voltages that
+had failed and converge in it; what had converged stays as it was, and the other devices are
+not touched. It costs one more compilation (another number of voltages) where a device fails,
+and nothing where none does.
+
 ## Compilation
 
 The program depends on the shapes (batch size, `NP`, number of voltages) and on `max_iter`,

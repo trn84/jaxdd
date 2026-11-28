@@ -2128,3 +2128,27 @@ def test_newton_ends_at_a_step_that_is_not_a_number() -> None:
     assert bool(ok) and 1 < int(it) < 50
     *_, ok, it = solve(y.at[7, 1].set(jnp.nan))
     assert not bool(ok) and int(it) == 1
+
+
+def test_a_single_tridiagonal_system_is_solved_as_in_a_batch() -> None:
+    """`solver._tridiagonal`, Poisson's start's solve: a barely diagonally dominant system of
+    2001 points alone, as a batch of one and in a batch of three, to 1e-9 of its solution. On
+    an NVIDIA GPU JAX's solve of a single system (a batch of one too) loses every digit there
+    (docs/solver.md, "Why a Poisson-only start"); `_tridiagonal` solves it as a batch of two."""
+    from jaxdd.solver import _tridiagonal
+
+    n = 2001
+    lo, up, mid = -np.ones(n), -np.ones(n), 2.0 * np.ones(n)
+    lo[0] = up[-1] = 0.0
+    x = np.sin(np.linspace(0, 3, n)) + 1.5
+    rhs = mid * x + np.r_[0.0, lo[1:] * x[:-1]] + np.r_[up[:-1] * x[1:], 0.0]
+    args = [jnp.asarray(a) for a in (lo, mid, up, rhs[:, None])]
+
+    def error(got):
+        return float(np.max(np.abs(np.asarray(got)[:, 0] - x) / x))
+
+    assert error(jax.jit(_tridiagonal)(*args)) < 1e-9
+    for count in (1, 3):
+        many = [jnp.broadcast_to(a, (count, *a.shape)) for a in args]
+        got = jax.jit(jax.vmap(_tridiagonal))(*many)
+        assert got.shape == (count, n, 1) and max(error(g) for g in got) < 1e-9

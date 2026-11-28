@@ -28,8 +28,20 @@ Devices at several temperatures (PLAN.md §1 of 0.5.0):
   derivatives in the thicknesses too where the shift is known to be zero (to round-off where it
   is traced).
 
+- **A pass through voltages between** (`solve_batch`, `solve_states`: `between=k`, off by
+  default): the devices with a voltage that did not converge are solved once more with `k`
+  voltages put between each two neighbouring ones and take from it the voltages that failed
+  and converge so. A voltage far from the last converged one can be out of Newton's reach (0.9 V
+  from 0 V with 4e24 m⁻³ of ions on 6e24 sites) where smaller steps are not; the other devices
+  of the batch are not touched (docs/batching.md).
+
 ### Fixed
 
+- **Poisson's start of one device alone on an NVIDIA GPU**: JAX's tridiagonal solve of a single
+  system (a batch of one too) loses its digits there at some sizes (a barely diagonally
+  dominant system of 1800 or 2001 points), and the start then converged only linearly (118
+  steps on a 2000-point cell, 13 now, as on the CPU). A system alone is solved as a batch of
+  two; batches of two and more are solved as before.
 - **The start of a device with many mobile ions no longer depends on round-off or on
   `max_iter`.** Poisson's start held the ions' normalisations in its Jacobian, so with many ions
   (4e24 m⁻³ and more) it crawled, never reached its stop and was whichever iterate `max_iter`

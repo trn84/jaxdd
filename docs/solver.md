@@ -117,11 +117,12 @@ undoes, and Poisson walks at the cap (Ex103's cell, below, takes 201 steps, and 
 those devices do not. So damped, Poisson converges in 12–15 steps on ChargeTransport.jl's cells,
 in at most 15 on 1536 of `validation/bench.py`'s devices with ions (8 on average) and 19 on 1024
 of `hard.py`'s (10). On an NVIDIA GPU JAX's tridiagonal solve of a single system (cuSPARSE;
-JAX 0.12.0.1) loses its digits at some sizes where the matrix is barely diagonally dominant (a
-Laplacian of 1800 or 2001 points to 1 relative, of 1500 or 4000 to 1e-11; with a diagonal of 3
-in place of 2, to 6e-14), in a batch of two or more it does not: ChargeTransport.jl's cells
-(2000 points) take 99 to 243 Poisson steps there alone, the one with 4e24 m⁻³ of ions 118 as a
-batch of one and the CPU's 13 in a batch of two; Newton takes the CPU's steps either way. The same solve with two
+JAX 0.12.0.1), a batch of one too, loses its digits at some sizes where the matrix is barely
+diagonally dominant (a Laplacian of 1800 or 2001 points to 1 relative, of 1500 or 4000 to 1e-11;
+with a diagonal of 3 in place of 2, to 6e-14); in a batch of two or more it does not. So a
+system alone is solved as a batch of two (`solver._tridiagonal`): ChargeTransport.jl's cell
+with 4e24 m⁻³ of ions (2000 points) takes the CPU's 13 Poisson steps there alone, as a batch of
+one and in a batch of two (118 with the single system's solve). The same solve with two
 right-hand sides at once takes 140 times one with one there (8192 systems of 400 points, RTX
 4070 Ti SUPER), so the slots' columns are solved one by one.
 
@@ -216,6 +217,12 @@ that is not finite) does not become the start of the next: the scan keeps its la
 solution and voltage, so the next voltage extrapolates from the last two converged ones (and
 `solve_jv` starts from the last converged one). A failed voltage costs that voltage, not the rest
 of the curve.
+
+A voltage can fail because it is far from the last converged one: ChargeTransport.jl's cell with
+4e24 m⁻³ of ions on 6e24 sites (ions near their sites' saturation, `tests/test_chargetransport.py`)
+does not reach 0.9 V from 0 V in 200 Newton steps, and in steps of 0.3 V takes at most 9 per
+voltage. `solve_batch` and `solve_states` approach such a voltage again through voltages
+between where asked to (`between`, docs/batching.md).
 
 ## The Newton step
 

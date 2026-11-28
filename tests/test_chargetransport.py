@@ -136,8 +136,7 @@ def test_poissons_start_with_many_ions_converges(ions, sites) -> None:
     """Poisson's start (`batch._poisson_solve`) with many ions, Boltzmann's and bounded by their
     sites: with the normalisations' change in its step and the step damped as a whole it reaches
     its stop (a step of 1e-8 `V_T`) within 25 steps, so that the start does not depend on the
-    iteration cap (docs/solver.md, "Why a Poisson-only start"). On 1000 points: on a GPU JAX's
-    tridiagonal solve of a single system loses its digits on 2000."""
+    iteration cap (docs/solver.md, "Why a Poisson-only start"). On 1000 points."""
     import jax
 
     from jaxdd.batch import _initial, _poisson_solve, _unbounded
@@ -147,6 +146,26 @@ def test_poissons_start_with_many_ions_converges(ions, sites) -> None:
     for s, ion in ((d["s"], d["ion"]), _unbounded(d["s"], d["ion"])):
         short, long = (np.asarray(_poisson_solve(y0, d, s, ion, 0.0, k)) for k in (25, 200))
         assert np.array_equal(short, long)
+
+
+def test_a_voltage_far_off_is_reached_through_voltages_between() -> None:
+    """With sites for little more than the ions (4e24 m⁻³ on 6e24) 0.9 V is out of Newton's
+    reach from 0 V. `between=2` solves the device that failed once more in steps of 0.3 V: it
+    converges, to the solution with those voltages given (the current to 1e-8 of itself, the
+    potential to 1e-8 V, the ions to 1e-6); a device of the batch that had converged keeps its
+    result, to the bit, and the voltages their order."""
+    batch = prepare([device(4e24, 2e25, 1.0), device(4e24, 6e24, 1.0)])
+    plain = solve_states(batch, [0.9, 0.0])
+    assert np.asarray(plain["converged"]).tolist() == [[True, True], [False, True]]
+    st = solve_states(batch, [0.9, 0.0], between=2)
+    assert np.asarray(st["converged"]).all()
+    by_hand = solve_states(batch, [0.0, 0.3, 0.6, 0.9])
+    for key in ("J", "V", "n", "p", "cation"):
+        assert np.array_equal(st[key][0], plain[key][0]), key
+        assert np.array_equal(st[key][1, 1], plain[key][1, 1]), key
+    np.testing.assert_allclose(st["J"][1, 0], by_hand["J"][1, 3], rtol=1e-8)
+    np.testing.assert_allclose(st["V"][1, 0], by_hand["V"][1, 3], rtol=0.0, atol=1e-8)
+    np.testing.assert_allclose(st["cation"][1, 0], by_hand["cation"][1, 3], rtol=1e-6)
 
 
 #: 1.6e25 on 1e27 sites is Ex103's own cell.

@@ -7,6 +7,8 @@ the API, and says so here.
 
 ## [Unreleased]
 
+## [0.6.0] – 2026-11-29
+
 ### Added
 
 Devices at several temperatures (PLAN.md §1 of 0.5.0):
@@ -375,7 +377,8 @@ of devices on CPUs and NVIDIA GPUs, differentiable in the input's parameters.
   depletion zones; ZimT's `varFile` is not written. A transient is not split across several GPUs.
 - AMD GPUs: prepared for the MI50 (gfx906, JAX 0.4.31 in a ROCm image), not yet measured.
 
-[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/trn84/jaxdd/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/trn84/jaxdd/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/trn84/jaxdd/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/trn84/jaxdd/compare/v0.2.0...v0.3.0

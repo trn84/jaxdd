@@ -17,6 +17,7 @@ concurrency:
 permissions:
   contents: read
 
+# Actions on Node.js 24; setup-uv by its full version (it has had no major tags since v8).
 env:
   RUFF: "ruff@0.17.4"
 
@@ -24,8 +25,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
       - run: uvx "$RUFF" check .
       - run: uvx "$RUFF" format --check $(git ls-files '*.py')
 
@@ -51,8 +52,8 @@ jobs:
       # on JAX 0.4.31 9–10 GB per worker, beyond the runner's 16 GB (tests/conftest.py).
       JAXDD_TEST_CLEAR_CACHES: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
       - name: Install
         run: |
           uv venv .venv --python "${{ matrix.python }}"
@@ -60,7 +61,7 @@ jobs:
           .venv/bin/python -c "import jax, numpy; print('JAX', jax.__version__, 'NumPy', numpy.__version__)"
       # The persistent compilation cache of tests/conftest.py: a later run loads what this one
       # compiled; a stale entry is never hit, only kept.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .pytest_cache/jax
           key: jax-${{ matrix.name }}-${{ hashFiles('src/**/*.py') }}
@@ -70,8 +71,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
       - run: uv build
       # The wheel alone, outside the source tree: it imports, knows its version, and solves.
       - name: Install the wheel and solve a device
@@ -98,7 +99,7 @@ jobs:
           assert res.converged.all(), res
           print("jaxdd", jaxdd.__version__, "J =", res.J)
           EOF
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -110,8 +111,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/

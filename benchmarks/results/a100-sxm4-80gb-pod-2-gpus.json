@@ -1,0 +1,68 @@
+{
+ "label": "A100-SXM4-80GB pod 2 GPUs",
+ "date": "2026-12-04",
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) Platinum 8470",
+  "logical_cores": 192,
+  "memory_gb": 1014.5,
+  "os": "Linux-6.8.0-149-generic-x86_64-with-glibc2.39",
+  "gpu": "NVIDIA A100-SXM4-80GB"
+ },
+ "versions": {
+  "jaxdd": "13ac06581a0e",
+  "jax": "0.12.1",
+  "python": "3.12.15"
+ },
+ "workload": {
+  "cases": "validation/bench.py CASES, random traps, ions and doping",
+  "seed": 20261107,
+  "voltages": 61,
+  "run": "one J-V curve"
+ },
+ "results": [
+  {
+   "solver": "jaxdd",
+   "device": "gpu",
+   "gpu": "NVIDIA A100-SXM4-80GB",
+   "gpus": 2,
+   "batch": 8192,
+   "runs": 16384,
+   "seconds": 3.291235129116103,
+   "runs_per_s": 4978.0703466178975,
+   "first_batch_s": 13.067275871057063,
+   "converged": 1.0,
+   "steps_needed": 2.7608142289959017,
+   "steps_paid": 3.3442622950819674,
+   "lockstep": 1.2113318817174683
+  },
+  {
+   "solver": "jaxdd",
+   "device": "gpu",
+   "gpu": "NVIDIA A100-SXM4-80GB",
+   "gpus": 2,
+   "batch": 32768,
+   "runs": 65536,
+   "seconds": 10.088582766940817,
+   "runs_per_s": 6496.056137315372,
+   "first_batch_s": 16.3297300580889,
+   "converged": 1.0,
+   "steps_needed": 2.7608142289959017,
+   "steps_paid": 3.3442622950819674,
+   "lockstep": 1.2113318817174683
+  },
+  {
+   "solver": "jaxdd",
+   "device": "cpu",
+   "procs": 41,
+   "batch": 2,
+   "runs": 13120,
+   "seconds": 19.72535667195916,
+   "runs_per_s": 665.1337270190357,
+   "per_process_runs_per_s": 23.271856359902273,
+   "converged": 1.0,
+   "steps_needed": 2.7612954818072777,
+   "steps_paid": 3.3114754098360657,
+   "lockstep": 1.1992470315667534
+  }
+ ]
+}

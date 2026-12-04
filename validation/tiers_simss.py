@@ -2,6 +2,7 @@
 
     python validation/tiers_simss.py --docker jaxdd/simss:5.36 [--n 1024] [--procs 32]
         [--tiers easy,medium,hard] [--tight 256] [--out DIR]
+    python validation/tiers_simss.py --recheck [--n 1024] [--tiers …] [--out DIR]
 
 Per tier, `--n` devices as SIMsalabim inputs, each solved
 
@@ -22,7 +23,10 @@ README benchmark's: over all voltages, relative to the largest current of SimSS'
 
 With `--tight K` the devices whose gap exceeds 1e-3 (at most `K`, the largest gaps first) are
 run once more by SimSS with `tolDens = tolPois = 1e-9` (docs/differences.md §1) and compared
-again.
+again. Those still beyond 1e-3 whose pre-bias SimSS does not report as unconverged are solved
+by jaxdd once more with SimSS's share of the grid points per layer (`grid_split="simss"`,
+docs/differences.md §5) and compared with the tight run: `--recheck` does this step alone, from
+the files of an earlier run in `--out`, without SimSS.
 
 Writes `tiers_simss_<tier>.json` (the summary printed) and `tiers_simss_<tier>.npz` (voltages,
 both programs' curves, jaxdd's flags and steps, `J_gen`, the gaps, the tight runs' curves) to
@@ -211,21 +215,57 @@ def measure(tier: str, n: int, procs: int, docker: str, tight: int, out: Path) -
     out.mkdir(parents=True, exist_ok=True)
     (out / f"tiers_simss_{tier}.json").write_text(json.dumps(report, indent=1) + "\n")
     np.savez_compressed(out / f"tiers_simss_{tier}.npz", **arrays)
+    report = split_check(tier, n, out)
     print(json.dumps(report, indent=1))
+    return report
+
+
+def split_check(tier: str, n: int, out: Path) -> dict:
+    """The devices of an earlier run still beyond `TOL` at the tight tolerances, their pre-bias
+    converged in SimSS: jaxdd with SimSS's split of the grid points against the tight run.
+    Adds the result to the run's files and returns its report."""
+    path = out / f"tiers_simss_{tier}"
+    report = json.loads(path.with_suffix(".json").read_text())
+    arrays = dict(np.load(path.with_suffix(".npz")))
+    if "tight_devices" not in arrays:
+        return report
+    still = np.nan_to_num(arrays["gap_tight"], nan=np.inf) > TOL
+    rows = np.flatnonzero(still & ~arrays["tight_pre_bias_not_converged"])
+    if rows.size == 0:
+        return report
+    devices = arrays["tight_devices"][rows]
+    setups = tier_setups(tier, n)
+    batch = prepare([build_device(setups[k], grid="simss", grid_split="simss") for k in devices])
+    J, ok, _ = (np.asarray(a) for a in solve_batch(batch, V, bernoulli_name="simss"))
+    gap, _ = gaps(J, ok, arrays["J_simss_tight"][rows], arrays["J_gen"][devices])
+    report["tight"]["pre_bias_converged_still_beyond"] = {
+        "devices": [int(k) for k in devices],
+        "gap_at_tight_tolerances": [float(g) for g in arrays["gap_tight"][rows]],
+        "gap_with_simss_grid_split": [float(g) for g in gap],
+    }
+    arrays |= {"split_devices": devices, "J_jaxdd_simss_split": J, "gap_simss_split": gap}
+    path.with_suffix(".json").write_text(json.dumps(report, indent=1) + "\n")
+    np.savez_compressed(path.with_suffix(".npz"), **arrays)
     return report
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--docker", required=True, help="image with both SimSS binaries")
+    parser.add_argument("--docker", help="image with both SimSS binaries")
+    parser.add_argument("--recheck", action="store_true", help="the grid's split only")
     parser.add_argument("--n", type=int, default=1024, help="devices per tier")
     parser.add_argument("--procs", type=int, default=os.cpu_count(), help="SimSS runs at once")
     parser.add_argument("--tiers", default=",".join(TIERS))
     parser.add_argument("--tight", type=int, default=256, help="devices rerun at 1e-9, at most")
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args(argv)
+    if not args.recheck and not args.docker:
+        parser.error("--docker IMAGE, or --recheck on the files of an earlier run")
     for tier in args.tiers.split(","):
-        measure(tier, args.n, args.procs, args.docker, args.tight, args.out)
+        if args.recheck:
+            print(json.dumps(split_check(tier, args.n, args.out), indent=1))
+        else:
+            measure(tier, args.n, args.procs, args.docker, args.tight, args.out)
     return 0
 
 

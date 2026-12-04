@@ -1,6 +1,7 @@
 """Do the shortcuts cost accuracy? The batched solver with them against the same solver strict.
 
     .venv/bin/python validation/shortcuts.py CASE_DIR [CASE_DIR ...]
+    .venv/bin/python validation/shortcuts.py --tier TIER [N]     # a set of validation/tiers.py
 
 The shortcuts (`jaxdd.batch`): the quadratic stop (a small step a hundredth of the one before)
 and the settled current; the extrapolated start changes only where Newton begins. `strict=True`
@@ -23,8 +24,10 @@ V = np.round(np.arange(-0.2, 1.3 + 1e-9, 0.025), 6)
 BATCH = 256
 
 
-def main(cases: list[Path]) -> None:
-    devices = [build_device(read_setup(c / "simulation_setup.txt")) for c in cases]
+def main(cases: list, devices: list | None = None) -> None:
+    """`cases` name the devices (case directories; built from them unless `devices` is given)."""
+    if devices is None:
+        devices = [build_device(read_setup(c / "simulation_setup.txt")) for c in cases]
     gaps, steps, steps_strict, failed = [], [], [], 0
     for i in range(0, len(devices), BATCH):
         part = devices[i : i + BATCH]
@@ -50,4 +53,10 @@ def main(cases: list[Path]) -> None:
 
 
 if __name__ == "__main__":
-    main([Path(a) for a in sys.argv[1:]])
+    if sys.argv[1] == "--tier":
+        from tiers import tier_setups
+
+        tier, n = sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1024
+        main([f"{tier} {k}" for k in range(n)], [build_device(s) for s in tier_setups(tier, n)])
+    else:
+        main([Path(a) for a in sys.argv[1:]])

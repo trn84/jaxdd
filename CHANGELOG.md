@@ -17,6 +17,10 @@ runs SimSS and jaxdd on the same devices of each set (rate, convergence, the gap
 devices beyond 1e-3 once more with SimSS at tolerances of 1e-9), `validation/tiers_cpu.py` jaxdd
 on every core. `benchmarks/apptainer.sh` and `benchmarks/runpod.sh` have the step `tiers`,
 `runpod.sh` also `run1` (`run.py` on the first GPU alone of a pod with several).
+`tiers_simss.py` solves the devices still beyond 1e-3 at SimSS's tight tolerances, their pre-bias
+converged, once more with SimSS's split of the grid points (`--recheck`: that step alone, from an
+earlier run's files); `validation/shortcuts.py --tier TIER [N]` takes a set of `tiers.py`.
+The README's benchmark on an A100-SXM4-80GB and on two (a rented pod): 3289 and 6496 curves/s.
 
 ### Changed
 

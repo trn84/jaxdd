@@ -7,6 +7,7 @@ figure has every machine measured.
 | Machine | jaxdd | SimSS 5.36 on all cores of the same machine |
 |---|---|---|
 | H100 80GB HBM3 (SXM), batch 16384 | ~5600 | — |
+| A100-SXM4-80GB, batch 16384 | ~3300 | — |
 | A100-SXM4-40GB, batch 16384 | ~2750 | — |
 | RTX 4070 Ti SUPER, batch 16384 | ~1020 | — |
 | Ryzen 9 5950X (16 cores), CPU | ~670 | ~46 |

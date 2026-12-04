@@ -41,6 +41,15 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"     # ".[dev,cuda12]" 
 .venv/bin/python validation/bench.py 64 64                      # J-V curves per second
 ```
 
+A test run of a few seconds, three devices against SimSS's stored curves, its output compared
+with [`validation/testrun_expected.txt`](validation/testrun_expected.txt):
+
+```bash
+.venv/bin/python validation/compare_simss.py --bernoulli=simss \
+    --expect=validation/testrun_expected.txt tests/data/thin_l1_light \
+    tests/data/frozen_1e17_x1_thin_light tests/data/steady_1e17_thin_light
+```
+
 ## Use
 
 ```python

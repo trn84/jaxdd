@@ -1,0 +1,16 @@
+# The expected output of jaxdd's test run: three reference devices, each solved at SimSS's 61
+# voltages on SIMsalabim's grid with SimSS's series for the Bernoulli function, against the
+# current-voltage curve of SimSS 5.36 stored with its input files (JV.dat).
+#
+#   .venv/bin/python validation/compare_simss.py --bernoulli=simss \
+#       --expect=validation/testrun_expected.txt tests/data/thin_l1_light \
+#       tests/data/frozen_1e17_x1_thin_light tests/data/steady_1e17_thin_light
+#
+# Per device: the voltages converged, the largest difference of the current (A/m², and over the
+# largest current of SimSS's curve), where it is and both programs' currents there, the current
+# at 0 V of SimSS and of jaxdd, and the Newton steps per voltage. The script prints each line
+# with the seconds it took at its end, which are not compared. The lines were the same on a CPU
+# and on an NVIDIA GPU (JAX 0.12.0.1).
+tests/data/thin_l1_light conv 61/61  max |ΔJ| 1.989e-02 A/m² (2.16e-06 of scale) at +1.275 V [SimSS 6017.7710, jaxdd 6017.7909]  J(0) -254.0541/-254.0541  it 4.7
+tests/data/frozen_1e17_x1_thin_light conv 61/61  max |ΔJ| 5.894e-03 A/m² (7.45e-06 of scale) at +1.300 V [SimSS 790.6157, jaxdd 790.6216]  J(0) -253.4833/-253.4833  it 5.0
+tests/data/steady_1e17_thin_light conv 61/61  max |ΔJ| 1.492e-01 A/m² (5.39e-06 of scale) at +1.300 V [SimSS 27670.1135, jaxdd 27669.9644]  J(0) -253.4833/-253.4833  it 4.9

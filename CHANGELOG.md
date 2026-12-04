@@ -20,6 +20,9 @@ on every core. `benchmarks/apptainer.sh` and `benchmarks/runpod.sh` have the ste
 `tiers_simss.py` solves the devices still beyond 1e-3 at SimSS's tight tolerances, their pre-bias
 converged, once more with SimSS's split of the grid points (`--recheck`: that step alone, from an
 earlier run's files); `validation/shortcuts.py --tier TIER [N]` takes a set of `tiers.py`.
+A test run with its expected output: `validation/compare_simss.py --expect=FILE` compares the
+lines it prints with `validation/testrun_expected.txt` (three devices of `tests/data` against
+SimSS's stored curves; the same lines on a CPU and on an NVIDIA GPU).
 The README's benchmark on an A100-SXM4-80GB and on two (a rented pod): 3289 and 6496 curves/s;
 its table and figure hold the machines measured with this code (the results of the
 A100-SXM4-40GB and of the H100, measured with earlier code, are no longer in

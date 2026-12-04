@@ -908,7 +908,7 @@ as arguments. SimSS itself is built by [`simss/`](../simss/README.md).
 
 | Script | What |
 |---|---|
-| `validation/compare_simss.py CASE_DIR …` | one device against SimSS: inputs and `JV.dat` in each directory |
+| `validation/compare_simss.py [--bernoulli=simss] [--expect=FILE] CASE_DIR …` | one device against SimSS: inputs and `JV.dat` in each directory; with `--expect` the lines printed are compared with a file's: the test run, three of `tests/data`'s devices against `validation/testrun_expected.txt` |
 | `validation/table_gate.py SAMPLE [simss\|exact]` | the 1000-device check, in `η`; writes `validation/table_gate_<bernoulli>.json` |
 | `validation/batch_vs_single.py CASE_DIR …` | the batched solver against the one-device solver and SimSS |
 | `validation/shortcuts.py CASE_DIR …` or `--tier TIER [N]` | the batched solver with its shortcuts against `strict=True`, on case directories or on a set of `tiers.py` |

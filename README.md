@@ -11,8 +11,8 @@ ZimT 5.36, on CPU and GPU, differentiable in the input's parameters. Against Sim
 to 1e-6 of the current scale with SimSS's own Bernoulli approximation; where the two differ by
 more, every case found is SimSS's error, documented in [`docs/differences.md`](docs/differences.md).
 On one A100 (80 GB) about 3300 J-V curves per second, on two 6500 (a batch is split across
-every GPU the process sees), on one H100 5600, on a 16-core desktop CPU about 670: 72×, 142×,
-124× and 15× SimSS on all cores of that desktop.
+every GPU the process sees), on a 16-core desktop CPU about 670: 72×, 142× and 15× SimSS on all
+cores of that desktop.
 
 **How it works and how to use it:** the handbook in [`docs/`](docs/README.md) (overview,
 tutorial, model, solver with flowcharts, batching, hardware, validation).
@@ -66,8 +66,8 @@ building devices in code, comparing with SimSS.
 
 <!-- benchmark:begin -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/speedup-dark.svg?v=5b2d3f7adb">
-  <img src="benchmarks/speedup-light.svg?v=29c35792ef" alt="J-V curves per second: SimSS and jaxdd on CPU cores, jaxdd on GPUs">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/speedup-dark.svg?v=3f952bce6f">
+  <img src="benchmarks/speedup-light.svg?v=ef00957afe" alt="J-V curves per second: SimSS and jaxdd on CPU cores, jaxdd on GPUs">
 </picture>
 
 The same devices for every solver (`benchmarks/run.py`: the three committed SimSS cases, traps, ions and doping drawn at random), each measured with the current code. jaxdd computes in FP64: a data-centre GPU runs it at half its FP32 rate, a consumer card at 1/64, which is why a gaming GPU is barely faster than a desktop CPU here. jaxdd's curves agree with SimSS's to 1.5e-05 of the current scale on 48 of the devices. How to get the most out of each: [`docs/hardware.md`](docs/hardware.md).
@@ -77,10 +77,7 @@ The same devices for every solver (`benchmarks/run.py`: the three committed SimS
 | SimSS 5.36 | AMD Ryzen 9 5950X 16-Core Processor, 32 processes | 45.6 | 1 |
 | jaxdd | AMD Ryzen 9 5950X 16-Core Processor, 32 processes | 669 | 15 |
 | jaxdd | GeForce RTX 4070 Ti SUPER, batch 16384, FP64 at 1/64 of FP32 | 1,024 | 22 |
-| jaxdd | A100-SXM4-40GB, batch 16384, FP64 at 1/2 of FP32 | 2,748 | 60 |
 | jaxdd | A100-SXM4-80GB, batch 16384, FP64 at 1/2 of FP32 | 3,289 | 72 |
-| jaxdd | 2× A100-SXM4-40GB, batch 16384 per GPU, FP64 at 1/2 of FP32 | 5,435 | 119 |
-| jaxdd | H100 80GB HBM3, batch 16384, FP64 at 1/2 of FP32 | 5,641 | 124 |
 | jaxdd | 2× A100-SXM4-80GB, batch 16384 per GPU, FP64 at 1/2 of FP32 | 6,496 | 142 |
 <!-- benchmark:end -->
 

@@ -123,7 +123,7 @@ None of these is planned work. Each says how much speed it needs.
 
 | | Curves/s | Per hour | 1024 curves |
 |---|---|---|---|
-| A100 (40 GB SXM4, batch 16 384) | ~2750 | 10 M | 0.37 s |
+| A100 (80 GB SXM4, batch 16 384) | ~3300 | 12 M | 0.31 s |
 | a 16-core desktop CPU | ~670 | 2.4 M | 1.5 s |
 | one CPU core | ~58 | 210 k | 18 s |
 | a neural surrogate, evaluated | ~10⁶ | — | ~1 ms |
@@ -133,9 +133,9 @@ None of these is planned work. Each says how much speed it needs.
    replay buffer (each curve serves several steps) makes that work. It pays most with active
    learning, simulating where the surrogate is still wrong in spaces too large for a grid; it
    steers towards the hard devices, which the lockstep makes slow. Training must mask by the
-   `converged` flag. For a fixed dataset: 10 M curves in about 1 h on one A100.
+   `converged` flag. For a fixed dataset: 10 M curves in about 50 min on one A100.
 2. **Parameters from measurements, with uncertainty.** MCMC needs 10⁵–10⁶ simulations per cell,
-   0.6–6 min on one A100. Ensemble samplers and sequential Monte Carlo map onto the batch;
+   0.5–5 min on one A100. Ensemble samplers and sequential Monte Carlo map onto the batch;
    gradient-based samplers and optimisers use the curves' gradients ([solver.md](solver.md)).
 3. **Sensitivity analysis and uncertainty propagation.** Sobol indices by Saltelli sampling
    (N·(d+2) simulations: 1.8·10⁵ for N = 10⁴, d = 16, about a minute) and Monte Carlo over process

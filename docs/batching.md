@@ -85,8 +85,8 @@ What helps, cheapest first:
    scan as the sweep (A100, 16 384: 1007 against 1049). Each new power of two of stragglers
    compiles once more. The limit is 6 because an ordinary device takes 2–4 steps, sometimes 5.
 3. **Smaller batches.** The expected maximum over fewer lanes is lower; on an A100 batch 4096
-   runs at about three quarters of the rate of 16384 where the steps paid are the same (2145
-   against 2748 curves/s on the benchmark devices).
+   runs at about three quarters of the rate of 16384 where the steps paid are the same (2512
+   against 3289 curves/s on the benchmark devices).
 
 A lane that reaches `max_iter` is flagged in `converged`, whichever pass it was in.
 

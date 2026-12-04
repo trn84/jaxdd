@@ -2,13 +2,12 @@
 
 The same code runs on a CPU, an NVIDIA GPU and (with an older JAX) an AMD MI50. Numbers are J-V
 curves of 61 voltages per second on the benchmark devices of `validation/bench.py`; the README's
-figure has every machine measured.
+figure has the machines measured with the current code.
 
 | Machine | jaxdd | SimSS 5.36 on all cores of the same machine |
 |---|---|---|
-| H100 80GB HBM3 (SXM), batch 16384 | ~5600 | — |
+| 2× A100-SXM4-80GB, batch 16384 per GPU | ~6500 | — |
 | A100-SXM4-80GB, batch 16384 | ~3300 | — |
-| A100-SXM4-40GB, batch 16384 | ~2750 | — |
 | RTX 4070 Ti SUPER, batch 16384 | ~1020 | — |
 | Ryzen 9 5950X (16 cores), CPU | ~670 | ~46 |
 | one CPU core | ~58 | ~0.5 (2 s per curve) |
@@ -44,7 +43,7 @@ taskset -c 0 python my_sweep.py --part 0 &      # one per core, each pinned
 
 Install the CUDA jaxlib (`pip install "jax[cuda12]"`); JAX then uses the GPU by default. Use large
 batches: the sweep along the grid is sequential, so a GPU is busy only when each step covers
-thousands of devices. On an A100-SXM4-40GB batch 16384 gives about 2750 curves/s, 4096 about 2150.
+thousands of devices. On an A100-SXM4-80GB batch 16384 gives about 3300 curves/s, 4096 about 2500.
 
 **Several GPUs in one process.** `solve_batch` splits a batch along its devices across every GPU
 the process sees (`shard_map`; the GPUs do not talk), padded to a whole number per GPU; the
@@ -53,10 +52,10 @@ across the GPUs (a scatter across them, by XLA's collectives, hangs both GPUs of
 old driver). `CUDA_VISIBLE_DEVICES` or `solve_batch(..., devices=[...])` choose them. The batch is
 the whole: 32768 on two GPUs is 16384 on each. Not split where the batch or the voltages are
 traced (inside `jax.jit`, `jax.jvp`, `jax.vmap`), nor in `jaxdd.transient`. On two
-A100-SXM4-40GB (`STEPS=gpus benchmarks/apptainer.sh`) the benchmark runs at 5500 curves/s with
-16384 devices per GPU, 2.01× one GPU, and at 4767 with 8192 per GPU (`benchmarks/run.py`: 5435
-against 2748, 1.98×); the grid study's small batches gain less (1.24× at 1024 devices per GPU and
-800 points, 1.45× at 512 and 1600).
+A100-SXM4-80GB (`STEPS="run run1" benchmarks/runpod.sh`) the benchmark runs at 6496 curves/s with
+16384 devices per GPU, 1.98× one GPU's 3289, and at 4978 with 4096 per GPU (1.98× of 2512); the
+three sets of `validation/tiers.py` gain 1.96 to 1.99×. The grid study's small batches gain less
+(1.24× at 1024 devices per GPU and 800 points, 1.45× at 512 and 1600).
 
 **Transients** (`validation/transient_bench.py 16384 4096`, `STEPS=transient
 benchmarks/apptainer.sh`) on one A100-SXM4-40GB (`solve_transient` does not split a batch across
@@ -85,10 +84,10 @@ excludes the first call excludes one compilation. `jaxdd.batch._solve_batch._cac
 the compiled programs: it must not grow between the timed calls.
 
 **Data-centre cards, for speed.** jaxdd needs FP64: the A100 and H100 run it at half their FP32
-rate, consumer cards at 1/64. An H100 80GB HBM3 runs at 5640 curves/s at batch 16384 and 4840 at
-4096, 2.05× an A100 (memory bandwidth 3.35 against 1.56 TB/s, FP64 34 against 9.7 TFLOPS). An
-RTX 4070 Ti SUPER reaches about 1050, little more than a 16-core CPU: fine for development and
-for checking that everything runs on a GPU.
+rate, consumer cards at 1/64. An A100-SXM4-80GB runs at 3290 curves/s at batch 16384 and 2510 at
+4096. An RTX 4070 Ti SUPER reaches about 1020, one and a half times a 16-core CPU, and less than
+that CPU on hard devices (`validation/tiers.py`): fine for development and for checking that
+everything runs on a GPU.
 
 ### A cloud A100
 
@@ -151,8 +150,8 @@ the next start. With `UPLOAD=https://HOST/s/TOKEN`, a Nextcloud or ownCloud publ
 with upload rights, the log and the chains are uploaded there every ten minutes and at the end,
 so a session that ends keeps what is done.
 
-In the container an A100-SXM4-40GB runs at 2750 curves/s at batch 16384, all tests passing; a
-Newton step of 16384 devices is 20 ms, 9 of it the assembly and 7 the block sweep's kernel.
+In the container all tests pass on an A100-SXM4-40GB; a Newton step of 16384 devices is 20 ms
+there, 9 of it the assembly and 7 the block sweep's kernel.
 
 ### Why there is no fused kernel
 

@@ -7,6 +7,11 @@ the API, and says so here.
 
 ## [Unreleased]
 
+## [0.6.1] – 2026-12-05
+
+The solver is 0.6.0's, unchanged: what is new are the scripts and the measurements a
+comparison with SimSS on sets of devices of graded difficulty needs, and a test run.
+
 ### Added
 
 A benchmark in tiers. `validation/tiers.py` defines three sets of devices by difficulty: easy
@@ -407,7 +412,8 @@ of devices on CPUs and NVIDIA GPUs, differentiable in the input's parameters.
   depletion zones; ZimT's `varFile` is not written. A transient is not split across several GPUs.
 - AMD GPUs: prepared for the MI50 (gfx906, JAX 0.4.31 in a ROCm image), not yet measured.
 
-[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/trn84/jaxdd/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/trn84/jaxdd/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/trn84/jaxdd/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/trn84/jaxdd/compare/v0.3.0...v0.4.0

@@ -173,7 +173,8 @@ if [ "${1:-}" = "--inside" ]; then
                 # shellcheck disable=SC2086
                 (cd validation && CUDA_VISIBLE_DEVICES=0 "$py" tiers.py \
                     ${TIERS_ARGS:-16384 16384 simss})
-                gpus=$(nvidia-smi -L 2>/dev/null | wc -l)
+                # the GPUs JAX sees: CUDA_VISIBLE_DEVICES may hide some of nvidia-smi's
+                gpus=$("$py" -c "import jax; print(jax.device_count())")
                 if [ "$gpus" -gt 1 ]; then
                     say "tiers on $gpus GPUs, 16384 devices each"
                     (cd validation && "$py" tiers.py $(( 16384 * gpus )) $(( 16384 * gpus )) simss)

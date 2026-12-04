@@ -12,8 +12,9 @@
 #
 # Each time:
 #   cd /workspace/jaxdd && git pull
-#   benchmarks/runpod.sh                          # every step, about 25 min on an A100
+#   benchmarks/runpod.sh                          # the default steps, about 25 min on an A100
 #   STEPS="breakdown bench scan" benchmarks/runpod.sh
+#   STEPS="info run run1 tiers" benchmarks/runpod.sh    # a paper's numbers, one GPU and all
 # Ctrl+C ends only the following of the log; the run goes on. To follow it again:
 #   tail -F benchmarks/runpod.log
 #
@@ -30,8 +31,15 @@
 #   run        benchmarks/run.py: GPU at batch 4096 and 16384 per GPU (every GPU the pod has;
 #              beyond one, the label and the file say how many), jaxdd on the pod's CPU cores;
 #              writes benchmarks/results/<label>.json and prints it into the log
+#   run1       the same on the first GPU alone (CUDA_VISIBLE_DEVICES=0), without the CPU part:
+#              one GPU's file beside the one of all; not in the default steps
+#   tiers      validation/tiers.py ${TIERS_ARGS:-16384 16384 simss}: the three sets of devices by
+#              difficulty (easy, medium, hard) on SIMsalabim's grid, curves per second in two
+#              passes and in one and the Newton steps a batch pays; on the first GPU and, where
+#              the pod has several, on all of them with 16384 devices per GPU; not in the
+#              default steps (about 10 min a GPU count on an A100)
 #
-# Settings (environment): STEPS; LABEL, the machine's name in the plot (default: the GPU's
+# Settings (environment): STEPS; TIERS_ARGS; LABEL, the machine's name in the plot (default: the GPU's
 # name and "pod"); CPU_PROCS, the processes of the CPU part (default: the cores the pod's
 # cgroup grants, not the host's, which os.cpu_count() would give); VENV. Everything is
 # appended to benchmarks/runpod.log (not committed).
@@ -101,20 +109,37 @@ if [ "${1:-}" = "--inside" ]; then
             hard)
                 "$py" validation/hard.py 16384 16384
                 ;;
-            run)
-                # No SimSS on the pod: jaxdd on the GPU and on the pod's cores only.
+            run | run1)
+                # No SimSS on the pod: jaxdd on the GPU and on the pod's cores only; run1 on
+                # the first GPU alone, the cores' part left to run.
                 marker="$ROOT/benchmarks/.runpod-start"
                 touch "$marker"
                 rc=0
-                "$py" benchmarks/run.py --label "$LABEL" --skip simss,accuracy \
-                    --cpu-procs "$CPU_PROCS" || rc=$?
+                if [ "$step" = run1 ]; then
+                    CUDA_VISIBLE_DEVICES=0 "$py" benchmarks/run.py --label "$LABEL" \
+                        --skip simss,accuracy,cpu || rc=$?
+                else
+                    "$py" benchmarks/run.py --label "$LABEL" --skip simss,accuracy \
+                        --cpu-procs "$CPU_PROCS" || rc=$?
+                fi
                 find "$ROOT/benchmarks/results" -name '*.json' -newer "$marker" \
                     -exec sh -c 'echo "--- $1"; cat "$1"; echo' _ {} \;
                 rm -f "$marker"
                 (exit $rc)
                 ;;
+            tiers)
+                # shellcheck disable=SC2086
+                (cd validation && CUDA_VISIBLE_DEVICES=0 "$py" tiers.py \
+                    ${TIERS_ARGS:-16384 16384 simss})
+                # the GPUs JAX sees: CUDA_VISIBLE_DEVICES may hide some of nvidia-smi's
+                gpus=$("$py" -c "import jax; print(jax.device_count())")
+                if [ "$gpus" -gt 1 ]; then
+                    say "tiers on $gpus GPUs, 16384 devices each"
+                    (cd validation && "$py" tiers.py $(( 16384 * gpus )) $(( 16384 * gpus )) simss)
+                fi
+                ;;
             *)
-                echo "unknown step $step (info tests breakdown bench scan hard run)"
+                echo "unknown step $step (info tests breakdown bench scan hard run run1 tiers)"
                 ;;
         esac || echo "!! step $step failed (exit $?); going on"
     done
@@ -150,6 +175,7 @@ LABEL="${LABEL:-${GPU#NVIDIA } pod}"
 CPU_PROCS="${CPU_PROCS:-$(pod_cores)}"
 COMMIT="$(git rev-parse --short=12 HEAD)$(git diff --quiet || echo ' with local changes')"
 export STEPS LABEL CPU_PROCS
+[ -n "${TIERS_ARGS:-}" ] && export TIERS_ARGS
 
 start=$(( $(stat -c %s "$LOG" 2>/dev/null || echo 0) + 1 ))
 {

@@ -104,7 +104,10 @@ tail -F benchmarks/runpod.log            # to follow it again after Ctrl+C or a 
 ```
 
 A closed web terminal does not stop it. The CPU part of `run.py` gets the cores the pod's cgroup
-grants (`CPU_PROCS` to override). The `run` step prints its `benchmarks/results/<label>.json`
+grants (`CPU_PROCS` to override). Two steps are not in the default ones: `tiers`
+(`validation/tiers.py`: the three sets of devices by difficulty, on the first GPU and, on a pod
+with several, on all of them) and `run1` (`run.py` on the first GPU alone, its file beside the
+one of all GPUs); `STEPS="info run run1 tiers"` measures a pod of two GPUs as one and as two. The `run` step prints its `benchmarks/results/<label>.json`
 into the log, so the log alone carries the result off the pod.
 
 By hand, in any CUDA 12 image with Python ≥ 3.11:

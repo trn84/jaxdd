@@ -15,7 +15,8 @@ transport layers from 10 nm; `hard_setups` takes the ranges) and prints per set 
 second in two passes and in one and the Newton steps needed and paid. `validation/tiers_simss.py`
 runs SimSS and jaxdd on the same devices of each set (rate, convergence, the gap per device, the
 devices beyond 1e-3 once more with SimSS at tolerances of 1e-9), `validation/tiers_cpu.py` jaxdd
-on every core. `benchmarks/apptainer.sh` has the step `tiers`.
+on every core. `benchmarks/apptainer.sh` and `benchmarks/runpod.sh` have the step `tiers`,
+`runpod.sh` also `run1` (`run.py` on the first GPU alone of a pod with several).
 
 ### Changed
 

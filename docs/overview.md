@@ -12,8 +12,8 @@ devices at once, on a GPU or on every core of a CPU.
 One device is small: about 400 grid points, three unknowns each, a Newton step of a few hundred
 kFLOP; SimSS solves it in a fraction of a second to a few seconds. What costs time is the
 *sweep*: a table of J-V curves over a parameter grid is hundreds of thousands to millions of
-devices, each another SimSS process. On a 16-core desktop SimSS manages about 33 curves per
-second (the README's benchmark): a million take eight and a half hours, and every further axis
+devices, each another SimSS process. On a 16-core desktop SimSS manages about 46 curves per
+second (the README's benchmark): a million take six hours, and every further axis
 multiplies that.
 
 The devices of a sweep are independent. Stacked along a batch axis, 10⁴–10⁵ of them are one
@@ -124,7 +124,7 @@ None of these is planned work. Each says how much speed it needs.
 | | Curves/s | Per hour | 1024 curves |
 |---|---|---|---|
 | A100 (40 GB SXM4, batch 16 384) | ~2750 | 10 M | 0.37 s |
-| a 16-core desktop CPU | ~640 | 2.3 M | 1.6 s |
+| a 16-core desktop CPU | ~670 | 2.4 M | 1.5 s |
 | one CPU core | ~58 | 210 k | 18 s |
 | a neural surrogate, evaluated | ~10⁶ | — | ~1 ms |
 

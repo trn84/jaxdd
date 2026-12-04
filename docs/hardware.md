@@ -8,13 +8,16 @@ figure has every machine measured.
 |---|---|---|
 | H100 80GB HBM3 (SXM), batch 16384 | ~5600 | — |
 | A100-SXM4-40GB, batch 16384 | ~2750 | — |
-| RTX 4070 Ti SUPER, batch 16384 | ~1050 | — |
-| Ryzen 9 5950X (16 cores), CPU | ~640 | ~33 |
+| RTX 4070 Ti SUPER, batch 16384 | ~1020 | — |
+| Ryzen 9 5950X (16 cores), CPU | ~670 | ~46 |
 | one CPU core | ~58 | ~0.5 (2 s per curve) |
 
-A desktop's rates depend on its state as much as on the code: the same 5950X has run SimSS at 46
-and jaxdd at 730 on one day and at 33 and 640 on another, with the same image and benchmark code
-(the cores at 3.55 GHz under load). The README's factors are one day's measurement of each.
+A desktop's rates depend on its state as much as on the code, and a short measurement on what
+else runs in that moment: the same 5950X, a browser open, has run jaxdd's 1024 curves in 1.6 to
+2.0 s (640 to 520 curves/s) within minutes. `benchmarks/run.py` therefore times both programs
+over ten seconds or more (jaxdd on the CPU 160 times its batch per process, SimSS 32 runs per
+process: its Docker start, about a second, counts in its time). The README's factors are one
+day's measurement of each.
 
 ## CPU: one small process per core
 
@@ -214,6 +217,6 @@ docker build -t jaxdd/simss:5.36 simss         # SimSS with both binaries (simss
 ```
 
 SimSS needs the release's `simss` and, for frozen ions, the patched `simss_fixed_ions`
-([`simss/`](../simss/README.md) builds an image with both). For stable SimSS numbers give it
-enough runs (`--simss-runs 1024`): the Docker start, about a second, counts in its time. Each run
+([`simss/`](../simss/README.md) builds an image with both). SimSS runs 32 times per process
+by default (`--simss-runs`), jaxdd on the CPU 160 times its batch (`--cpu-repeats`). Each run
 writes `benchmarks/results/<label>.json`; commit it to add the machine to the figure.

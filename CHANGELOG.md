@@ -17,6 +17,14 @@ runs SimSS and jaxdd on the same devices of each set (rate, convergence, the gap
 devices beyond 1e-3 once more with SimSS at tolerances of 1e-9), `validation/tiers_cpu.py` jaxdd
 on every core. `benchmarks/apptainer.sh` has the step `tiers`.
 
+### Changed
+
+`benchmarks/run.py` times SimSS and jaxdd on the CPU over ten seconds or more: 32 SimSS runs per
+process by default (4 before: with 128 runs in 3.9 s, the Docker start of about a second was a
+quarter of SimSS's time) and 160 repeats of jaxdd's batch per process (16 before, under two
+seconds). The README's desktop is measured so: SimSS 45.6 curves/s (32.7 before), jaxdd on its
+cores 669; the factors over SimSS are 15 on those cores (20 before) and 60 on an A100 (84).
+
 ## [0.6.0] – 2026-11-29
 
 ### Added

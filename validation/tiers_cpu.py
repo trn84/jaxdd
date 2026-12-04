@@ -1,15 +1,16 @@
 """jaxdd on a CPU on the devices of the three tiers (`tiers.py`): curves per second.
 
-    python validation/tiers_cpu.py [--n 1024] [--procs 32] [--batch 2] [--tiers easy,medium,hard]
-        [--out DIR]
+    python validation/tiers_cpu.py [--n 1024] [--procs 32] [--batch 2] [--repeats 8]
+        [--tiers easy,medium,hard] [--out DIR]
 
 As `benchmarks/run.py` runs jaxdd on a CPU, its fastest use of one (docs/hardware.md): one
 single-threaded process per core, each pinned to its core, all started together. Here the
 processes share the tier's `--n` devices (process `i` of `P` takes every `P`-th from the
 `i`-th), on SIMsalabim's grid, the devices SimSS solves in `tiers_simss.py`; each solves its
 devices in batches of `--batch` once to compile every shape it meets (the second pass's sizes
-vary), then once more, timed. Curves per second are the devices over the wall time of that
-second round.
+vary), then `--repeats` times more, timed: ten seconds or more, as a round of a second or two
+depends on what else the machine does in it (docs/hardware.md). Curves per second are the
+curves solved over the wall time of those rounds.
 
 Writes `tiers_cpu_<tier>.json` to `--out` (default: this directory).
 """
@@ -35,7 +36,7 @@ V = np.round(np.arange(-0.2, 1.3 + 1e-9, 0.025), 6)
 TIERS = ("easy", "medium", "hard")
 
 
-def _worker(index: int, procs: int, tier: str, n: int, batch: int, go, queue) -> None:
+def _worker(index: int, procs: int, tier: str, n: int, batch: int, repeats: int, go, queue) -> None:
     os.environ["JAX_PLATFORMS"] = "cpu"
     os.environ["XLA_FLAGS"] = SINGLE_THREAD_XLA
     if hasattr(os, "sched_setaffinity"):  # before JAX loads (benchmarks/run.py, `_cpu_worker`)
@@ -53,25 +54,28 @@ def _worker(index: int, procs: int, tier: str, n: int, batch: int, go, queue) ->
     queue.put(("ready", index))
     go.wait()
     start = time.perf_counter()
-    ok, needed, paid = [], [], []
-    for b in batches:
-        J, k, its = solve_batch(b, V)
-        J.block_until_ready()
-        its = np.asarray(its)
-        ok.append(np.asarray(k))
-        needed.append(its.mean(axis=0))
-        paid.append(its.max(axis=0))
-    queue.put(("done", (time.perf_counter() - start, len(devices), np.concatenate(ok),
+    for _ in range(repeats):
+        ok, needed, paid = [], [], []
+        for b in batches:
+            J, k, its = solve_batch(b, V)
+            J.block_until_ready()
+            its = np.asarray(its)
+            ok.append(np.asarray(k))
+            needed.append(its.mean(axis=0))
+            paid.append(its.max(axis=0))
+    queue.put(("done", (time.perf_counter() - start, len(devices) * repeats, np.concatenate(ok),
                         np.array(needed), np.array(paid))))  # fmt: skip
 
 
-def measure(tier: str, n: int, procs: int, batch: int) -> dict | None:
+def measure(tier: str, n: int, procs: int, batch: int, repeats: int) -> dict | None:
     for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(name, "1")
     context = multiprocessing.get_context("spawn")
     go, queue = context.Event(), context.Queue()
-    workers = [context.Process(target=_worker, args=(i, procs, tier, n, batch, go, queue))
-               for i in range(procs)]  # fmt: skip
+    workers = [
+        context.Process(target=_worker, args=(i, procs, tier, n, batch, repeats, go, queue))
+        for i in range(procs)
+    ]
     for w in workers:
         w.start()
     deadline = time.perf_counter() + 3600
@@ -90,7 +94,8 @@ def measure(tier: str, n: int, procs: int, batch: int) -> dict | None:
     ok = np.concatenate([r[2] for r in results])
     return {
         "tier": tier, "solver": "jaxdd", "device": "cpu", "grid": "simss", "procs": procs,
-        "batch": batch, "devices": int(sum(r[1] for r in results)), "seconds": wall,
+        "batch": batch, "devices": n, "repeats": repeats,
+        "curves": int(sum(r[1] for r in results)), "seconds": wall,
         "curves_per_s": sum(r[1] for r in results) / wall,
         "per_process_curves_per_s": float(np.mean([r[1] / r[0] for r in results])),
         "unconverged_voltages": int((~ok).sum()),
@@ -104,12 +109,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n", type=int, default=1024, help="devices per tier")
     parser.add_argument("--procs", type=int, default=os.cpu_count())
     parser.add_argument("--batch", type=int, default=2, help="devices per batch of a process")
+    parser.add_argument("--repeats", type=int, default=8, help="timed rounds over the devices")
     parser.add_argument("--tiers", default=",".join(TIERS))
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     for tier in args.tiers.split(","):
-        row = measure(tier, args.n, args.procs, args.batch)
+        row = measure(tier, args.n, args.procs, args.batch, args.repeats)
         if row is None:
             return 1
         (args.out / f"tiers_cpu_{tier}.json").write_text(json.dumps(row, indent=1) + "\n")

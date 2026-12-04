@@ -1,6 +1,6 @@
 {
  "label": "Ryzen 9 5950X desktop",
- "date": "2026-11-18",
+ "date": "2026-12-04",
  "machine": {
   "cpu": "AMD Ryzen 9 5950X 16-Core Processor",
   "logical_cores": 32,
@@ -9,7 +9,7 @@
   "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
  },
  "versions": {
-  "jaxdd": "4d37b4f177dd with local changes",
+  "jaxdd": "6a40ad5ca803 with local changes",
   "jax": "0.12.0.1",
   "python": "3.13.11",
   "simss": "5.36"
@@ -25,39 +25,41 @@
    "solver": "jaxdd",
    "device": "gpu",
    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+   "gpus": 1,
    "batch": 4096,
    "runs": 8192,
-   "seconds": 7.999150823998207,
-   "runs_per_s": 1024.1087060670525,
-   "first_batch_s": 7.263289232003444,
+   "seconds": 8.018446644000505,
+   "runs_per_s": 1021.6442615016151,
+   "first_batch_s": 12.322488759000407,
    "converged": 1.0,
-   "steps_needed": 2.760806224385246,
+   "steps_needed": 2.7608142289959017,
    "steps_paid": 3.3442622950819674,
-   "lockstep": 1.2113353938220133
+   "lockstep": 1.2113318817174683
   },
   {
    "solver": "jaxdd",
    "device": "gpu",
    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+   "gpus": 1,
    "batch": 16384,
    "runs": 32768,
-   "seconds": 31.274766581998847,
-   "runs_per_s": 1047.7456295024958,
-   "first_batch_s": 19.773474270004954,
+   "seconds": 31.989917304999835,
+   "runs_per_s": 1024.3227479327854,
+   "first_batch_s": 25.13784975099952,
    "converged": 1.0,
-   "steps_needed": 2.760806224385246,
+   "steps_needed": 2.7608142289959017,
    "steps_paid": 3.3442622950819674,
-   "lockstep": 1.2113353938220133
+   "lockstep": 1.2113318817174683
   },
   {
    "solver": "jaxdd",
    "device": "cpu",
    "procs": 32,
    "batch": 2,
-   "runs": 1024,
-   "seconds": 1.6013758059998509,
-   "runs_per_s": 639.4501504040429,
-   "per_process_runs_per_s": 22.216695372300965,
+   "runs": 10240,
+   "seconds": 15.314992562998668,
+   "runs_per_s": 668.6258552119735,
+   "per_process_runs_per_s": 22.46634726904953,
    "converged": 1.0,
    "steps_needed": 2.754610655737705,
    "steps_paid": 3.2950819672131146,
@@ -67,21 +69,21 @@
    "solver": "simss",
    "device": "cpu",
    "procs": 32,
-   "runs": 128,
-   "seconds": 3.9097885660012253,
-   "runs_per_s": 32.73834322220479,
+   "runs": 1024,
+   "seconds": 22.432100694000837,
+   "runs_per_s": 45.648867842049896,
    "version": "5.36",
    "how": "docker jaxdd/simss:5.36",
    "failed_runs": 0,
-   "skipped_voltages": 0.00012807377049180329
+   "skipped_voltages": 1.600922131147541e-05
   }
  ],
  "accuracy": {
   "devices": 48,
   "bernoulli": "simss",
   "tolerance": 0.001,
-  "median": 1.8950270988052762e-06,
-  "max": 1.53375463835161e-05,
+  "median": 1.8950271048255432e-06,
+  "max": 1.533754638094808e-05,
   "beyond_tolerance": 0
  }
 }

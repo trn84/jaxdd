@@ -22,13 +22,16 @@ SimSS and built from those same inputs for jaxdd.
 * `cpu` — jaxdd on the CPU the way it runs fastest there: one single-threaded process per core
   (`--cpu-procs`, default every logical core), each pinned to its core and solving
   `--cpu-batch` devices `--cpu-repeats` times after its own compilation, all started
-  together; runs over wall time. The batch is small on purpose: with every core busy a
-  process's working set must fit its share of the cache (Ryzen 9 5950X, 16 processes:
-  batch 32 gives 43 runs/s, batch 2 349, batch 1 375; one process alone 21–27 at any batch).
+  together; runs over wall time (160 times by default, ten seconds or so: a measurement of a
+  second or two depends on what else the machine does in it). The batch is small on
+  purpose: with every core busy a process's working set must fit its share of the cache
+  (Ryzen 9 5950X, 16 processes: batch 32 gives 43 runs/s, batch 2 349, batch 1 375; one
+  process alone 21–27 at any batch).
 * `simss` — SimSS 5.36, one process per run, `--simss-procs` at once (default every logical
   core): native binaries (`--simss`, and `--simss-fixed` for the frozen-ion case, the
   patched `simss_fixed_ions` built by `simss/`), or a Docker image that has both
-  (`--simss-docker`; its start, about a second, is in the time). Runs over wall time.
+  (`--simss-docker`; its start, about a second, is in the time, so 32 runs per process by
+  default, `--simss-runs`). Runs over wall time.
 * `accuracy` — where SimSS ran: jaxdd (with SimSS's Bernoulli series, docs/differences.md §2) on
   the same devices against SimSS's curves, `max |ΔJ|` over the current scale per device.
   SimSS's early stops (docs/differences.md §1) show up here as SimSS's error, not jaxdd's.
@@ -356,13 +359,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gpu-unique", type=int, default=2048)
     parser.add_argument("--cpu-procs", type=int, default=os.cpu_count())
     parser.add_argument("--cpu-batch", type=int, default=2, help="devices per process")
-    parser.add_argument("--cpu-repeats", type=int, default=16)
+    parser.add_argument("--cpu-repeats", type=int, default=160)
     parser.add_argument("--simss", default=None, help="SimSS's binary (on PATH or a path)")
     parser.add_argument("--simss-fixed", default=None, help="the patched binary for frozen ions")
     parser.add_argument("--simss-docker", default=None, help="image with both SimSS binaries")
     parser.add_argument("--docker-cmd", default="docker", help='e.g. "wsl -e docker" on Windows')
     parser.add_argument("--simss-procs", type=int, default=os.cpu_count())
-    parser.add_argument("--simss-runs", type=int, default=None, help="default 4 per process")
+    parser.add_argument("--simss-runs", type=int, default=None, help="default 32 per process")
     args = parser.parse_args(argv)
     skip = set(filter(None, args.skip.split(",")))
 
@@ -392,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     if "simss" not in skip and (args.simss or args.simss_docker):
         plain = args.simss or "simss"
         fixed = args.simss_fixed or ("simss_fixed_ions" if args.simss_docker else plain)
-        n = args.simss_runs or max(16, 4 * args.simss_procs)
+        n = args.simss_runs or max(16, 32 * args.simss_procs)
         row, curves = measure_simss(n, args.simss_procs, plain, fixed, args.simss_docker,
                                     args.docker_cmd.split())  # fmt: skip
         report["results"].append(row)

@@ -1,6 +1,6 @@
 """Three sets of devices by difficulty, for a benchmark in tiers: easy, medium, hard.
 
-    python validation/tiers.py [N] [batch] [grid]     # 16384 16384 on an A100; grid: simss
+    python validation/tiers.py [N] [batch] [grid] [tiers]    # 16384 16384 simss on an A100
 
 One number of curves per second says little about a batched solver: a batch pays the Newton
 steps of its slowest device (docs/batching.md), so the rate depends on how hard the devices are
@@ -19,8 +19,12 @@ one pass (compilation excluded), the voltages left unconverged, and from the one
 steps per voltage the devices needed and a batch paid. `tier_setups` gives the same devices as
 SIMsalabim inputs, to run SimSS on them (`tiers_simss.py`); with `grid` `simss` the devices
 are built on SIMsalabim's grid, the ones SimSS solves, else on jaxdd's own (docs/model.md).
+`tiers` names the sets to run, separated by commas (default all three): on a 16 GB card a
+batch of 16384 of the three sets one after the other does not fit one process, set by set it
+does.
 """
 
+import gc
 import sys
 import time
 
@@ -51,9 +55,11 @@ def tier_setups(tier: str, n: int) -> list[Setup]:
     raise ValueError(f"tier {tier!r}: one of {TIERS}")
 
 
-def main(n: int = 1024, batch_size: int = 1024, grid: str = "graded") -> None:
+def main(
+    n: int = 1024, batch_size: int = 1024, grid: str = "graded", tiers: str = ",".join(TIERS)
+) -> None:
     print(f"JAX {jax.__version__} on {jax.devices()}, grid {grid}")
-    for tier in TIERS:
+    for tier in tiers.split(","):
         start = time.perf_counter()
         devices = [build_device(s, grid=grid) for s in tier_setups(tier, n)]
         built = time.perf_counter() - start
@@ -67,9 +73,13 @@ def main(n: int = 1024, batch_size: int = 1024, grid: str = "graded") -> None:
             f"two passes {n / two['seconds']:7.1f} curves/s, one pass {n / one['seconds']:7.1f}; "
             f"Newton steps per voltage {needed:.2f} needed, {paid:.2f} paid in one pass, at most "
             f"{top} at one voltage; unconverged voltages {int((~two['ok']).sum())} of "
-            f"{two['ok'].size} in two passes, {int((~one['ok']).sum())} in one"
+            f"{two['ok'].size} in two passes, {int((~one['ok']).sum())} in one",
+            flush=True,
         )
+        del devices, batches, two, one  # the next set's batch beside this one's does not fit
+        jax.clear_caches()
+        gc.collect()
 
 
 if __name__ == "__main__":
-    main(*(int(a) for a in sys.argv[1:3]), *sys.argv[3:4])
+    main(*(int(a) for a in sys.argv[1:3]), *sys.argv[3:5])

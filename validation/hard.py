@@ -39,9 +39,17 @@ LAYER_NM = (1.0, 10.0, 30.0, 50.0, 100.0, 200.0, 300.0)
 X_ION = (0.0, 0.25, 0.5, 0.75, 1.0)
 
 
-def hard_setups(n: int, seed: int = SEED, n_max: float | None = None) -> list[Setup]:
+def hard_setups(
+    n: int,
+    seed: int = SEED,
+    n_max: float | None = None,
+    ions: tuple[float, float] = (21, 24.6),
+    layer_nm: tuple[float, ...] = LAYER_NM,
+) -> list[Setup]:
     """`n` SIMsalabim inputs drawn over the ranges of the module docstring, every other one
-    in the dark; with `n_max` the absorber's ions bounded by that many sites."""
+    in the dark; with `n_max` the absorber's ions bounded by that many sites. `ions` are the
+    decimal logarithms of the ion density's range (m⁻³) and `layer_nm` the transport layers'
+    thicknesses to draw from: narrower ones give easier devices (`validation/tiers.py`)."""
     rng = np.random.default_rng(seed)
     base = read_setup(CASE / "simulation_setup.txt")
     v_bi = base.f("W_R") - base.f("W_L")
@@ -51,11 +59,11 @@ def hard_setups(n: int, seed: int = SEED, n_max: float | None = None) -> list[Se
         etl, absorber, htl = (dict(ly.raw) for ly in base.layers)
         absorber["L"] = f"{rng.choice(ABSORBER_NM) * 1e-9:.6g}"
         absorber["N_t_bulk"] = f"{float(absorber['N_t_bulk']) * 10 ** rng.uniform(-1.5, 1.5):.6g}"
-        ions = 10 ** rng.uniform(21, 24.6)  # m⁻³: 1e15–4e18 cm⁻³
-        absorber["N_anion"] = absorber["N_cation"] = f"{ions:.6g}"
+        density = 10 ** rng.uniform(*ions)  # m⁻³; by default 1e15–4e18 cm⁻³
+        absorber["N_anion"] = absorber["N_cation"] = f"{density:.6g}"
         raw["Vpre"] = f"{(1 - rng.choice(X_ION)) * v_bi:.6g}"
         for layer, dopant in ((etl, "N_D"), (htl, "N_A")):
-            layer["L"] = f"{rng.choice(LAYER_NM) * 1e-9:.6g}"
+            layer["L"] = f"{rng.choice(layer_nm) * 1e-9:.6g}"
             layer[dopant] = "0" if rng.random() < 0.2 else f"{10 ** rng.uniform(21, 24):.6g}"
         raw["G_frac"] = "0" if k % 2 else "1"
         if n_max is not None:

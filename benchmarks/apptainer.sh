@@ -35,6 +35,11 @@
 #   bench      validation/bench.py 65536 16384: curves per second
 #   hard       validation/hard.py 16384 16384: a hard workload (frozen ions over a wide range,
 #              light and dark), two passes against one, the Newton steps a batch pays
+#   tiers      validation/tiers.py ${TIERS_ARGS:-16384 16384 simss}: the three sets of devices by
+#              difficulty (easy, medium, hard) on SIMsalabim's grid, curves per second in two
+#              passes and in one and the Newton steps a batch pays; on one GPU
+#              (CUDA_VISIBLE_DEVICES=0) and, where the job has several, on all of them with
+#              16384 devices per GPU; not in the default steps (about 15 min on an A100)
 #   steric     validation/hard.py 16384 16384 N_MAX for each of ${STERIC_ARGS:-1.21e28 2e27 1e26}:
 #              the hard workload with the absorber's ions bounded by that many sites (m⁻³), its
 #              curves against Boltzmann's; not in the default steps (a few minutes on an A100)
@@ -83,9 +88,9 @@
 #              Before the chains, the best fit once (trpl_sample.py --fit-only).
 #
 # STEPS=all runs every step of a full measurement: info tests breakdown bench hard steric slots
-# transient run (about 40 min on an A100; not gpus, grid, chunk, sample, trpl).
+# transient run (about 40 min on an A100; not tiers, gpus, grid, chunk, sample, trpl).
 #
-# Settings (environment): STEPS; CHUNK, the batch file of the chunk step; SAMPLES and SAMPLE_ARGS
+# Settings (environment): STEPS; TIERS_ARGS; CHUNK, the batch file of the chunk step; SAMPLES and SAMPLE_ARGS
 # for the sample step; TRPL_SEEDS, TRPL_ARGS and TRPL_MEM for the trpl step; UPLOAD, a public
 # share link of a Nextcloud or ownCloud folder with upload rights (https://HOST/s/TOKEN): the log,
 # the chains of the sample and trpl steps and the TRPL fits and summaries (validation/trpl_*.json)
@@ -164,6 +169,16 @@ if [ "${1:-}" = "--inside" ]; then
             hard)
                 "$py" validation/hard.py 16384 16384
                 ;;
+            tiers)
+                # shellcheck disable=SC2086
+                (cd validation && CUDA_VISIBLE_DEVICES=0 "$py" tiers.py \
+                    ${TIERS_ARGS:-16384 16384 simss})
+                gpus=$(nvidia-smi -L 2>/dev/null | wc -l)
+                if [ "$gpus" -gt 1 ]; then
+                    say "tiers on $gpus GPUs, 16384 devices each"
+                    (cd validation && "$py" tiers.py $(( 16384 * gpus )) $(( 16384 * gpus )) simss)
+                fi
+                ;;
             steric)
                 for n in ${STERIC_ARGS:-1.21e28 2e27 1e26}; do
                     say "steric N_max = $n"
@@ -236,7 +251,7 @@ if [ "${1:-}" = "--inside" ]; then
                 done
                 ;;
             *)
-                echo "unknown step $step (info tests breakdown bench hard steric slots gpus grid run chunk transient sample trpl)"
+                echo "unknown step $step (info tests breakdown bench hard tiers steric slots gpus grid run chunk transient sample trpl)"
                 ;;
         esac || echo "!! step $step failed (exit $?); going on"
     done
@@ -288,6 +303,7 @@ export APPTAINERENV_STEPS="$STEPS" APPTAINERENV_LABEL="$LABEL" APPTAINERENV_JAXD
 [ -n "${SAMPLES:-}" ] && export APPTAINERENV_SAMPLES="$SAMPLES"
 [ -n "${SAMPLE_ARGS:-}" ] && export APPTAINERENV_SAMPLE_ARGS="$SAMPLE_ARGS"
 [ -n "${GRID_ARGS:-}" ] && export APPTAINERENV_GRID_ARGS="$GRID_ARGS"
+[ -n "${TIERS_ARGS:-}" ] && export APPTAINERENV_TIERS_ARGS="$TIERS_ARGS"
 [ -n "${TRANSIENT_ARGS:-}" ] && export APPTAINERENV_TRANSIENT_ARGS="$TRANSIENT_ARGS"
 [ -n "${TRPL_SEEDS:-}" ] && export APPTAINERENV_TRPL_SEEDS="$TRPL_SEEDS"
 [ -n "${TRPL_ARGS:-}" ] && export APPTAINERENV_TRPL_ARGS="$TRPL_ARGS"

@@ -1,6 +1,6 @@
 <h1 align="center"><img src="assets/logo/jaxdd-logo-1-bands.svg" alt="JAXDD" width="440"></h1>
 
-<p align="center"><a href="https://doi.org/10.5281/zenodo.24871592"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24871592.svg" alt="DOI: 10.5281/zenodo.24871592"></a></p>
+<p align="center"><a href="https://doi.org/10.5281/zenodo.24871591"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24871591.svg" alt="DOI: 10.5281/zenodo.24871591"></a></p>
 
 A one-dimensional drift-diffusion solver for perovskite solar cells, written in JAX to solve
 hundreds of thousands of devices at once on a data-centre GPU (A100/H100). It follows the device
@@ -121,7 +121,7 @@ If you use jaxdd, cite its preprint:
 
 > B. Turan, *jaxdd: a batched, differentiable open source drift-diffusion solver for perovskite
 > solar cells on CPUs and GPUs*, Zenodo (2026),
-> doi:[10.5281/zenodo.24871592](https://doi.org/10.5281/zenodo.24871592)
+> doi:[10.5281/zenodo.24871591](https://doi.org/10.5281/zenodo.24871591)
 
 and SIMsalabim, whose model it implements:
 

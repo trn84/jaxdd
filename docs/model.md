@@ -257,6 +257,26 @@ f = (C_n·n + C_p·p_t0) / (C_n·(n + n_t0) + C_p·(p + p_t0))
 at the point's own densities; the SRH rate above is unchanged. The charge couples only a point's
 own unknowns, so the Jacobian keeps its blocks.
 
+**Each level's own type** (jaxdd's, not SIMsalabim's). In SIMsalabim a layer's levels are all
+neutral, all donors or all acceptors. Then a charged tail of shallow hole traps cannot sit beside
+a neutral deep level in one layer. A trap file whose header ends in `type`, after `E Ntrap` or
+after `E Ntrap C_n C_p`, gives each level its own, −1, 0 or 1:
+
+```
+E      Ntrap    C_n    C_p    type
+4.70   3e18     1e-13  1e-13  0
+5.44   1e24     1e-19  1e-14  1
+```
+
+Each level then carries its own `(c − f)·N_t`, or none. A layer whose file has no such column
+keeps its `bulkTrapType` for every level, and its device is the same to the bit; `intTrapFile`
+takes the column likewise, in place of `intTrapType`. SimSS cannot read a file with it. The type
+is part of the device's structure (`Structure.bulk_trap_types`, `int_trap_types`, layers ×
+levels), not a parameter: it decides whether the device carries the charge at all. There is no
+reference for levels of mixed types in SIMsalabim; they are tested against the layer's type
+written per level, against a level of negligible density beside another, and the levels'
+charge against Poisson's equation on the solved profiles (`tests/test_trap_type.py`).
+
 ### Interface traps (`Calc_Trap_Filling_Charge`, `Calc_Recombination_n/p`)
 
 A layer's `N_t_int` (m⁻²) is a trap level at `E_t_int` on its interface to the next layer: one
@@ -722,6 +742,18 @@ the others' `Vint = Vext`. The first step at an open circuit starts from 0 V, as
 brackets from it (13 Newton steps to `Voc` for `thin_l1_light`), each step after it from the
 last voltage extrapolated as the state is; with a series resistance from `Vext` less the last
 current's drop. `solve_transient` returns `Vint` and `Vext = Vint + Jext·R_series` per step.
+
+**A voltage relative to the open circuit's** (jaxdd's). A measurement may start a ramp from
+the voltage the device has reached, whatever it is: a photo-CELIV lets the device decay at the
+open circuit for a delay and then ramps from there. That voltage is the solution's, not the
+input's. A step with `TVG.relative` set (in a `tVGFile` its voltage written `oc-0.5`, `oc+0`)
+takes its `Vext` from the external voltage of the last open-circuit step kept before it, plus
+the number given. The loop carries that voltage from step to step, so its derivatives in the
+device's parameters reach the ramp: a parameter that moves the open-circuit voltage moves every
+voltage of the ramp with it (`tests/test_transient_relative.py`, against finite differences of
+the whole protocol). A transient that goes on from a state (`initial=`) takes the state's
+external voltage as the reference until its own first open-circuit step. Without a relative
+step a transient is the same to the bit. ZimT does not read such a file.
 
 **Gradients through time.** A transient is differentiable in its parameters
 (`batch.device_tree`, as the steady state's for its fits): each step's derivatives are those

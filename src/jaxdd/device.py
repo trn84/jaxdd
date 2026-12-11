@@ -310,15 +310,17 @@ class Device:
     # interface between the last point of a layer and the first of the next. None without any.
     # `Nt` m⁻², `Cn`, `Cp` m³/s, `nt0_lo`/`pt0_lo` (`nt0_hi`/`pt0_hi`) SRH's densities of the
     # layer on the edge's left (right), `iw` the inverse of the interface's width, `charge`
-    # 1 for a charged type (donor or acceptor), `cwe` its charge when empty (1 a donor).
+    # 1 for a charged type (donor or acceptor), `cwe` its charge when empty (1 a donor); both
+    # per edge, or edges × levels where a trap file gives its levels their own types.
     interface: dict | None = None
     # The external circuit (SimSS's: `J_ext = J + V_int/R_shunt`, `V_ext = V_int + J_ext·R_series`),
     # Ω m²; `R_shunt` ≤ 0 none.
     R_series: float = 0.0
     R_shunt: float = -1.0
     left_elec: int = -1  # SIMsalabim's `leftElec`: −1 the left electrode the cathode, 1 the anode
-    # Charged bulk traps (`bulkTrapType` ±1), shaped as `srh_Nt`: each level's density where it
-    # is charged (else 0), and its charge when empty (1 a donor, 0 an acceptor). None without.
+    # Charged bulk traps (`bulkTrapType` ±1, or a trap file's levels with their own types),
+    # shaped as `srh_Nt`: each level's density where it is charged (else 0), and its charge
+    # when empty (1 a donor, 0 an acceptor). None without.
     trap_charge: np.ndarray | None = None
     trap_cwe: np.ndarray | None = None
     # The field-dependent mobility (SIMsalabim's `mobnDep`, `mobpDep` = 1, Poole–Frenkel):
@@ -408,6 +410,11 @@ class Structure:
     bulk_trap_type: np.ndarray = None  # per layer: -1 acceptor, 0 neutral, 1 donor
     bulk_trap_file: np.ndarray = None  # per layer: the levels from `bulkTrapFile`
     int_trap_file: np.ndarray = None  # per layer: the levels from `intTrapFile` (not the last)
+    #: Each level's own type (layers × levels: -1 acceptor, 0 neutral, 1 donor) where a trap
+    #: file gives its levels theirs (`TRAP_FILE_TYPE`, jaxdd's), every other level its layer's
+    #: `bulk_trap_type` (`int_trap_type`); None where no file does, the layers' types alone.
+    bulk_trap_types: np.ndarray | None = None
+    int_trap_types: np.ndarray | None = None
     #: The contacts with finite surface recombination: None (all infinite), "extraction" or
     #: "robin" (`SURFACE_MODELS`).
     surface: str | None = None
@@ -493,12 +500,19 @@ def _named(layer: Layer, name: str) -> bool:
 #: capture coefficients (m³/s), in place of its layer's `C_n_*`, `C_p_*` (`_trap_levels`).
 TRAP_FILE_CAPTURE = ("C_n", "C_p")
 
+#: The header of a trap file's optional last column (jaxdd's, not SIMsalabim's): each level's
+#: own type, -1 an acceptor, 0 neutral, 1 a donor, in place of its layer's `bulkTrapType` or
+#: `intTrapType` (`_trap_levels`); after `E Ntrap`, or after the capture coefficients.
+TRAP_FILE_TYPE = "type"
+
 
 def _trap_levels(text: str, what: str):
     """A trap file's levels (SIMsalabim's `Init_Traps_From_File`): a header (`E Ntrap`), then
     each level's energy (eV) and density (m⁻³ in the bulk, m⁻² at an interface), absolute.
     With `E Ntrap C_n C_p` in the header (jaxdd's) each level's capture coefficients follow
-    (m³/s): `(E, N, C)`, `C` levels × 2 or None."""
+    (m³/s), and with `type` as the header's last column (jaxdd's, with or without the
+    coefficients) each level's type, -1, 0 or 1: `(E, N, C, types)`, `C` levels × 2 or None,
+    `types` integers or None."""
     header = text.lstrip().splitlines()[0].split() if text.strip() else []
     table = np.atleast_2d(np.loadtxt(io.StringIO(text), skiprows=1))
     if table.size == 0:
@@ -507,36 +521,51 @@ def _trap_levels(text: str, what: str):
     if (N == 0).any():
         raise ValueError(f"{what}: a trap level of zero density (level {np.argmin(N != 0) + 1})")
     own = tuple(h.lower() for h in header[2:4]) == tuple(c.lower() for c in TRAP_FILE_CAPTURE)
-    if not own:
-        return E, N, None
-    if table.shape[1] < 4:
-        raise ValueError(f"{what}: the header names C_n and C_p, the levels do not give them")
-    C = table[:, 2:4].copy()
-    if (C < 0).any():
-        raise ValueError(f"{what}: a negative capture coefficient")
-    return E, N, C
+    C, at = None, 2
+    if own:
+        if table.shape[1] < 4:
+            raise ValueError(f"{what}: the header names C_n and C_p, the levels do not give them")
+        C, at = table[:, 2:4].copy(), 4
+        if (C < 0).any():
+            raise ValueError(f"{what}: a negative capture coefficient")
+    types = None
+    if len(header) > at and header[at].lower() == TRAP_FILE_TYPE:
+        if table.shape[1] <= at:
+            raise ValueError(f"{what}: the header names type, the levels do not give it")
+        if not np.isin(table[:, at], (-1, 0, 1)).all():
+            raise ValueError(f"{what}: a level's type must be -1 (acceptor), 0 (neutral) or 1 "
+                             f"(donor), got {table[:, at].tolist()}")  # fmt: skip
+        types = table[:, at].astype(int)
+    return E, N, C, types
 
 
-def _level_table(layers, files, single_E, read, kind, single_C):
-    """Each layer's trap levels from its file, padded to the most any file has: `(E, N, C)`,
-    layers × levels, a padded level of density 0 at the file's first energy; zero rows for the
-    layers without a file (their one level is the parameter file's, `device_arrays`). `C`
-    (layers × levels × 2, the capture coefficients of electrons and holes) where any file gives
-    its levels their own (`TRAP_FILE_CAPTURE`), each other level its layer's (`single_C`,
-    layers × 2); else None."""
+def _level_table(layers, files, single_E, read, kind, single_C, single_type):
+    """Each layer's trap levels from its file, padded to the most any file has: `(E, N, C,
+    types)`, layers × levels, a padded level of density 0 at the file's first energy; zero rows
+    for the layers without a file (their one level is the parameter file's, `device_arrays`).
+    `C` (layers × levels × 2, the capture coefficients of electrons and holes) where any file
+    gives its levels their own (`TRAP_FILE_CAPTURE`), each other level its layer's (`single_C`,
+    layers × 2); else None. `types` (integers) where any file gives its levels their own
+    (`TRAP_FILE_TYPE`), each other level its layer's (`single_type`, per layer), a padded level
+    0; else None."""
     levels = {k: _trap_levels(read(layers[k], k), f"layer {k + 1}: {kind}")
               for k in np.flatnonzero(files)}  # fmt: skip
-    K = max(len(E) for E, _, _ in levels.values())
+    K = max(len(E) for E, *_ in levels.values())
     E_tab = np.repeat(np.asarray(single_E, dtype=float)[:, None], K, axis=1)
     N_tab = np.zeros((len(layers), K))
-    own = any(C is not None for _, _, C in levels.values())
+    own = any(C is not None for _, _, C, _ in levels.values())
     C_tab = np.repeat(np.asarray(single_C, dtype=float)[:, None, :], K, axis=1) if own else None
-    for k, (E, N, C) in levels.items():
+    typed = any(types is not None for *_, types in levels.values())
+    T_tab = np.repeat(np.asarray(single_type, dtype=int)[:, None], K, axis=1) if typed else None
+    for k, (E, N, C, types) in levels.items():
         E_tab[k] = E[0]
         E_tab[k, : len(E)], N_tab[k, : len(N)] = E, N
         if C is not None:
             C_tab[k, : len(C)] = C
-    return E_tab, N_tab, C_tab
+        if types is not None:
+            T_tab[k] = 0
+            T_tab[k, : len(types)] = types
+    return E_tab, N_tab, C_tab, T_tab
 
 
 def _free_ends(setup: Setup) -> tuple[bool, bool]:
@@ -703,10 +732,14 @@ def device_parameters(
             return setup.read(ly.raw[name].strip(), name)
 
         energies = [float(ly.raw.get(f"E_t_{kind}", "0")) for ly in layers]
-        E_tab, N_tab, C_tab = _level_table(layers, file, energies, read, name, capture(kind))
+        layer_types = getattr(structure, f"{kind}_trap_type")
+        E_tab, N_tab, C_tab, T_tab = _level_table(layers, file, energies, read, name,
+                                                  capture(kind), layer_types)  # fmt: skip
         extra[f"{kind}_trap_E"], extra[f"{kind}_trap_N"] = E_tab, N_tab
         if C_tab is not None:  # the levels' own capture coefficients (`TRAP_FILE_CAPTURE`)
             extra[f"{kind}_trap_Cn"], extra[f"{kind}_trap_Cp"] = C_tab[..., 0], C_tab[..., 1]
+        if T_tab is not None:  # the levels' own types (`TRAP_FILE_TYPE`): the structure's
+            structure = dataclasses.replace(structure, **{f"{kind}_trap_types": T_tab})
 
     def levels(k, file, kind):  # a layer's levels (energies of non-zero density) and their name
         if file[k]:
@@ -847,7 +880,8 @@ def _interface(st: Structure, p: dict, h, total, Vt, xp=np) -> dict:
         return col(p["N_c"][k]) * xp.exp((E_t - col(p["E_v"][k])) / Vt)
 
     width = 0.5 * total * (0.5 * h[e + 1] + h[e] + 0.5 * h[e - 1])
-    kind = st.int_trap_type[j]
+    # Each interface's type, or with the levels' own (`TRAP_FILE_TYPE`) interfaces × levels.
+    kind = st.int_trap_type[j] if st.int_trap_types is None else st.int_trap_types[j]
 
     def on_edges(values):
         return _set(xp, xp.zeros((st.NP + 1, *values.shape[1:])), e, values)
@@ -941,11 +975,14 @@ def device_arrays(structure: Structure, p: dict, xp=np) -> Device:
         ("nt0", nt0, on), ("pt0", pt0, on))}  # fmt: skip
     trap_charge = trap_cwe = None
     kind = st.bulk_trap_type if st.bulk_trap_type is not None else np.zeros(len(st.traps), int)
-    charged = st.traps & (kind != 0)
+    if st.bulk_trap_types is not None:  # each level its own type (`TRAP_FILE_TYPE`)
+        kind = np.where(st.traps[:, None], st.bulk_trap_types, 0)
+        charged, donor = on & (kind[lid] != 0), kind[lid] == 1
+    else:
+        charged, donor = on & col((st.traps & (kind != 0))[lid]), col(kind[lid] == 1)
     if charged.any():  # SIMsalabim's `Calc_Trap_Filling_Charge`: |type|·(cwe − f)·N_t per level
-        q = on & col(charged[lid])
-        trap_charge = xp.where(q, srh["Nt"], 0.0)
-        trap_cwe = xp.where(q & col(kind[lid] == 1), 1.0, 0.0) + 0.0 * srh["Nt"]
+        trap_charge = xp.where(charged, srh["Nt"], 0.0)
+        trap_cwe = xp.where(charged & donor, 1.0, 0.0) + 0.0 * srh["Nt"]
 
     if st.gen_mode == "calc":
         G = optics_generation(st.optics, x, lid, [p["L"][k] for k in range(len(st.layer_gen))],

@@ -267,8 +267,8 @@ def _states_equal(A, B, ctl):
 OC_GUESS = 0.0
 
 
-def _solve_one(d, t, V, oc, G_frac, track, ctl, recycle, init, B, tol, max_iter, ions, vint,
-               ion_last, zimt_current, profiles=False, drift=False):  # fmt: skip
+def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_iter, ions,
+               vint, ion_last, zimt_current, profiles=False, drift=False):  # fmt: skip
     """One device through its steps: the start as SIMsalabim's (`Init_Pot_Dens_Ions_Traps`,
     Poisson at the first voltage), then each step by Newton from the one before; or, with `init`
     (a `TransientState` as a dict of this device's arrays), from that state, as the step after
@@ -276,10 +276,13 @@ def _solve_one(d, t, V, oc, G_frac, track, ctl, recycle, init, B, tol, max_iter,
     mobile ions are unknowns of their own (`V, ln n, ln p, ln a, ln c` per point,
     `solver._assemble_ions`), from the steady state's Boltzmann profiles. With `vint` the internal
     voltage is one more unknown of each step (`batch._vint_row`), the external voltage `V` its
-    target (where `oc` is 0). `ion_last` and `zimt_current`: ZimT's currents (`solve_transient`'s
-    `zimt_ion_currents` and `zimt_current`). The steps' `track` and the setup's control `ctl`
-    (`failureMode`, `convVar` and its tolerances) decide, as in ZimT's main loop, which steps
-    are kept, where the run stops, and so each step's `Δt`: from the last step kept. `recycle`
+    target (where `oc` is 0); where `rel` is 1, `V` is added to the external voltage of the last
+    open-circuit step kept (`TVG.relative`), which the loop carries, so that its derivatives
+    in the device's parameters reach the steps after it. `ion_last` and `zimt_current`: ZimT's
+    currents (`solve_transient`'s `zimt_ion_currents` and `zimt_current`). The steps' `track`
+    and the setup's control `ctl` (`failureMode`, `convVar` and its tolerances) decide, as in
+    ZimT's main loop, which steps are kept, where the run stops, and so each step's `Δt`: from
+    the last step kept. `recycle`
     (NP × NP, or None): each step's generation adds the photons of the state before it that
     it reabsorbs (`solve_transient`). `profiles`: each step's state (`V`, `ln n`, `ln p` on every
     point, the contacts' included) as one more output. `drift`: the ions bounded by their sites
@@ -373,9 +376,12 @@ def _solve_one(d, t, V, oc, G_frac, track, ctl, recycle, init, B, tol, max_iter,
                 "c": c, "J": J, "err": err, "G": G}  # fmt: skip
 
     def step(carry, x):
+        carry, V_ref = carry
         (y, logs, y_prev, logs_prev, V_now, V_before, J_ext_now, dti_now, fb, fi, first,
          t_last, track_curr, cur, ref, count, stop) = carry  # fmt: skip
-        t_k, V_k, oc_k, G_k, track_k = x
+        t_k, V_k, oc_k, rel_k, G_k, track_k = x
+        # A voltage relative to the last open-circuit step's (`TVG.relative`).
+        V_k = jnp.where(rel_k > 0, V_ref + V_k, V_k)
         # Δt from the last step kept (ZimT's `Read_tVG` from `curr.tijd`); t = 0 the steady state.
         dti_k = jnp.where(t_k == 0, 0.0, 1.0 / jnp.where(t_k > t_last, t_k - t_last, 1.0))
         before = full_of(y, V_now, dti_now)
@@ -441,8 +447,11 @@ def _solve_one(d, t, V, oc, G_frac, track, ctl, recycle, init, B, tol, max_iter,
         static = running & (count >= MIN_COUNT_STATIC)
         stop = jnp.where(failed, STOP_FAILED, jnp.where(static, STOP_STATIC, stop))
         carry = (*new, jnp.array(False), t_last, track_curr, cur, ref, count, stop)
+        # The external voltage of the last open-circuit step kept (its current is 0, so the
+        # internal one but for the tolerance).
+        V_ref = jnp.where(keep & (oc_k > 0), V_new + d["R_series"] * J_ext, V_ref)
         state = (snapshot(after), fb_new, fi_new, dti_k) if profiles else ()
-        return carry, (J, J_ext, V_new, ok, it, columns, keep, *state)
+        return (carry, V_ref), (J, J_ext, V_new, ok, it, columns, keep, *state)
 
     if init is None:
         # Before the first step (t = 0, a steady state) the occupations do not matter.
@@ -458,7 +467,11 @@ def _solve_one(d, t, V, oc, G_frac, track, ctl, recycle, init, B, tol, max_iter,
     zero = jnp.asarray(0)
     start = (y, logs, y, logs, V0, V0, J0, dti0, fb0, fi0, jnp.array(True), t0, zero, blank,
              blank, zero, zero)  # fmt: skip
-    end, out = jax.lax.scan(step, start, (t, V, oc, G_frac, track))
+    # A relative voltage's reference before any open-circuit step: the state's external
+    # voltage where the transient goes on from one (`read_tvg` and `solve_transient` refuse a
+    # relative step with neither before it).
+    V_ref0 = V0 + d["R_series"] * J0 if init is not None else jnp.zeros_like(V[0])
+    (end, _), out = jax.lax.scan(step, (start, V_ref0), (t, V, oc, rel, G_frac, track))
     y_e, V_e, J_e, dti_e, fb_e, fi_e, t_e = (end[k] for k in (0, 4, 6, 7, 8, 9, 11))
     final = (snapshot(full_of(y_e, V_e, dti_e)), fb_e, fi_e, V_e, J_e, dti_e, t_e)
     return (*out, end[-1], final)
@@ -467,13 +480,13 @@ def _solve_one(d, t, V, oc, G_frac, track, ctl, recycle, init, B, tol, max_iter,
 @functools.partial(jax.jit, static_argnames=("bernoulli_name", "max_iter", "ions", "vint",
                                              "ion_last", "zimt_current", "profiles",
                                              "drift"))  # fmt: skip
-def _solve_batch(batch, t, V, oc, G_frac, track, ctl, recycle, init, tol, max_iter,
+def _solve_batch(batch, t, V, oc, rel, G_frac, track, ctl, recycle, init, tol, max_iter,
                  bernoulli_name, ions, vint, ion_last, zimt_current, profiles=False,
                  drift=False):  # fmt: skip
     one = functools.partial(_solve_one, B=BERNOULLI[bernoulli_name], tol=tol, max_iter=max_iter,
                             ions=ions, vint=vint, ion_last=ion_last, zimt_current=zimt_current,
                             profiles=profiles, drift=drift)  # fmt: skip
-    out = jax.vmap(one)(batch, t, V, oc, G_frac, track, ctl, recycle, init)
+    out = jax.vmap(one)(batch, t, V, oc, rel, G_frac, track, ctl, recycle, init)
     J, J_ext, V_int, ok, its, columns, kept = out[:7]
     V_ext = V_int + J_ext * batch["R_series"][:, None]
     return (J, J_ext, V_int, V_ext, ok, its, columns, kept, out[-2], out[-1],
@@ -543,7 +556,10 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
     of the batch has an open circuit or a series resistance, the internal voltage is an unknown
     of every device's steps (with the voltage given, its row `Vint = Vext`). Each device's
     `failureMode` and `Track` as ZimT's main loop has them (`TransientResult.accepted`, `stop`);
-    the steps after a stop are solved too (the batch runs in lockstep) but not kept.
+    the steps after a stop are solved too (the batch runs in lockstep) but not kept. A step
+    whose voltage is relative (`TVG.relative`, jaxdd's) takes it from the external voltage of
+    the last open-circuit step kept before it: the ramp of a photo-CELIV from the voltage the
+    device has after its delay, differentiable in the device's parameters through that voltage.
     `zimt_ion_currents`: with several regions of one species only the last one's current, as
     ZimT 5.36 has it (docs/differences.md §11); by default every region's. `zimt_current`: the
     integral form's sums as ZimT 5.36 has them (each point's change over the interval after
@@ -592,6 +608,14 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
            for k in ("failure_mode", "conv_var", "tol_pois", "tol_dens", "tol_curr")}  # fmt: skip
     oc = np.stack([t.oc for t in tvgs])
     V = jnp.asarray(np.where(oc, 0.0, np.stack([t.Vext for t in tvgs])))
+    rel = np.stack([np.zeros(len(x.t), bool) if x.relative is None
+                    else np.broadcast_to(np.asarray(x.relative, bool), x.t.shape)
+                    for x in tvgs])  # fmt: skip
+    if (rel & oc).any():
+        raise ValueError("a step is at the open circuit or relative to its voltage, not both")
+    if initial is None and (rel & ~(np.cumsum(oc, axis=1) > 0)).any():
+        raise ValueError("a voltage relative to the open circuit's needs an open-circuit step "
+                         "before it (or a state to go on from, `initial`)")  # fmt: skip
     traced = _traced(batch)
     if traced and (ions is None or vint is None):
         raise ValueError("a traced batch needs `ions` and `vint` given")
@@ -613,9 +637,10 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
     init = None if initial is None else _checked_initial(initial, batch, t, bool(ions))
     with _quiet():
         J, J_ext, V_int, V_ext, ok, its, columns, kept, stop, final, prof = _solve_batch(
-            batch, t, V, jnp.asarray(oc, dtype=float), G, track, ctl, recycle, init, tol,
-            max_iter, bernoulli_name, bool(ions), bool(vint), bool(zimt_ion_currents),
-            bool(zimt_current), bool(profiles), ion_flux == "modified-drift",
+            batch, t, V, jnp.asarray(oc, dtype=float), jnp.asarray(rel, dtype=float), G, track,
+            ctl, recycle, init, tol, max_iter, bernoulli_name, bool(ions), bool(vint),
+            bool(zimt_ion_currents), bool(zimt_current), bool(profiles),
+            ion_flux == "modified-drift",
         )  # fmt: skip
     out = (lambda a: a) if traced else np.asarray
     xp = jnp if traced else np

@@ -319,6 +319,28 @@ r.accepted[0]    # the steps ZimT writes (not one it skips, nor one after its au
 columns = tj_columns(r, 0)   # the rest of ZimT's tJFile, by ZimT's column names
 ```
 
+A ramp that starts from the open-circuit voltage the device has reached, as a photo-CELIV's
+after its delay, writes its voltages relative to that one (jaxdd's; ZimT cannot read it): in
+the file `oc-0.5` for 0.5 V below the last open-circuit step's voltage, in a `TVG` built in
+code `relative` true at those steps and `Vext` the offset:
+
+```python
+import numpy as np
+from jaxdd import TVG
+
+delay = np.geomspace(1e-9, 3e-6, 14)             # the light off, the open circuit decaying
+ramp = np.linspace(0, 60e-6, 31)[1:]             # 2 V towards reverse bias in 60 µs
+t = np.concatenate([[0.0], delay, delay[-1] + ramp])
+oc = np.arange(len(t)) <= len(delay)
+tvg = TVG(t=t, Vext=np.where(oc, np.nan, -2.0 * (t - delay[-1]) / 60e-6), oc=oc,
+          G_frac=np.where(t == 0, 1.0, 0.0), track=np.zeros(len(t), int),
+          dti=np.concatenate([[0.0], 1 / np.diff(t)]), relative=~oc)
+r = solve_transient(batch, tvg)    # r.V_ext: the open circuit's decay, then the ramp from it
+```
+
+The loop's resistance is the device's `R_series`. The ramp's current is differentiable in the
+device's parameters through the voltage it starts from ([model.md](model.md), "Transients").
+
 One `TVG` serves every device of the batch, or a list gives each its own (all of one length).
 Each step is one Newton solve by implicit Euler, from the step before, to `tol` within
 `max_iter` (200); `bernoulli_name="simss"` as for the steady state. The integral current

@@ -160,7 +160,12 @@ class TVG:
     (`failureMode = 2`) the next one is longer (`transient.solve_transient` does as ZimT).
     With them the setup's `failureMode` (0 stop at a failed step, 1 keep it, 2 skip it),
     `convVar` (what two states compare by, `Track` 2 and 3) and the tolerances that
-    comparison takes (`tolPois` V, `tolDens`, `tolCurr` A/m²)."""
+    comparison takes (`tolPois` V, `tolDens`, `tolCurr` A/m²).
+
+    `relative` (jaxdd's, per step, None for none): where true, the step's `Vext` is added to the
+    external voltage of the last open-circuit step kept before it, so that a ramp starts from
+    the voltage the device has reached (a photo-CELIV after its delay), whatever that is; in
+    a `tVGFile` such a step's voltage is written `oc+0.1`, `oc-0.5` (`read_tvg`)."""
 
     t: np.ndarray
     Vext: np.ndarray
@@ -173,6 +178,7 @@ class TVG:
     tol_pois: float = 1e-6
     tol_dens: float = 1e-6
     tol_curr: float = 1e-3
+    relative: np.ndarray | None = None
 
 
 def read_tvg(setup: Setup) -> TVG:
@@ -180,7 +186,11 @@ def read_tvg(setup: Setup) -> TVG:
     `t Vext G_frac Track` are skipped, then one step per line, up to the end or the first
     empty line; columns beyond the fourth are ignored. ZimT's checks raise `ValueError`: the
     header, a first step at `t = 0`, times that go forward or back to 0, a voltage within
-    SIMsalabim's range, `Track` one of 0–3 and a 1 before any 2 or 3."""
+    SIMsalabim's range, `Track` one of 0–3 and a 1 before any 2 or 3.
+
+    jaxdd's, which ZimT does not read: a voltage `oc` followed by a signed number (`oc+0.1`,
+    `oc-0.5`, `oc+0`) is that many volts from the external voltage of the last open-circuit
+    step before it (`TVG.relative`); one with no open-circuit step before it is refused."""
     name = setup.raw["tVGFile"]
     lines = iter(setup.text("tVGFile").splitlines())
     for line in lines:
@@ -189,7 +199,7 @@ def read_tvg(setup: Setup) -> TVG:
     else:
         raise ValueError(f"Could not find correct header 't Vext G_frac Track' in {name}.")
     vti = Q / (K_B * setup.f("T"))
-    rows, previous, reference = [], 0.0, False
+    rows, previous, reference, opened = [], 0.0, False, False
     for line in lines:
         fields = line.split()
         if not fields:
@@ -198,7 +208,9 @@ def read_tvg(setup: Setup) -> TVG:
             t, v, g, track = (fields + [""] * 4)[:4]
             t, g = float(t), float(g)
             oc = v.lower() == "oc"
-            v = np.nan if oc else float(v)
+            # jaxdd's: `oc+0.1`, `oc-0.5`, volts from the last open-circuit step's voltage
+            relative = not oc and v[:2].lower() == "oc" and v[2:3] in ("+", "-")
+            v = np.nan if oc else float(v[2:] if relative else v)
             if track not in ("0", "1", "2", "3"):
                 raise ValueError
         except ValueError:
@@ -218,13 +230,17 @@ def read_tvg(setup: Setup) -> TVG:
         if not reference and track in ("2", "3"):
             raise ValueError("Error in tVGFile: before setting Track=2 or 3, you need to have at "
                              "least one Track=1")  # fmt: skip
-        rows.append((t, v, oc, g, int(track), dti))
+        if relative and not opened:
+            raise ValueError("A voltage relative to the open circuit's (oc+..., oc-...) needs an "
+                             f"open-circuit step before it; at t = {t}")  # fmt: skip
+        opened |= oc
+        rows.append((t, v, oc, g, int(track), dti, relative))
         previous = t
         if len(rows) == 1:  # ZimT forgets the first line's Track=1 (its main loop resets it)
             reference = False
     if not rows or rows[0][0] != 0:
         raise ValueError("tVGFile did not specify steady-state (t=0)")
-    t, v, oc, g, track, dti = (np.array(c) for c in zip(*rows, strict=True))
+    t, v, oc, g, track, dti, relative = (np.array(c) for c in zip(*rows, strict=True))
     raw = setup.raw
     failure_mode, conv_var = int(raw.get("failureMode", 1)), int(raw.get("convVar", 1))
     if failure_mode not in (0, 1, 2):
@@ -234,7 +250,8 @@ def read_tvg(setup: Setup) -> TVG:
     return TVG(t=t, Vext=v, oc=oc.astype(bool), G_frac=g, track=track, dti=dti,
                failure_mode=failure_mode, conv_var=conv_var,
                tol_pois=float(raw.get("tolPois", 1e-6)), tol_dens=float(raw.get("tolDens", 1e-6)),
-               tol_curr=float(raw.get("tolCurr", 1e-3)))  # fmt: skip
+               tol_curr=float(raw.get("tolCurr", 1e-3)),
+               relative=relative.astype(bool) if relative.any() else None)  # fmt: skip
 
 
 def ion_regions(setup: Setup, species: str) -> list[tuple[int, int, bool]]:

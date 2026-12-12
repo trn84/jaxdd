@@ -50,6 +50,22 @@ electrical model has fewer layers than their optics and for a comparison with a 
   `OPTICS_DEFAULTS`) multiplies the `k` of its n,k data; differentiable, and 1 gives the
   profile without it to the bit.
 
+A transient's derivatives beyond its device's parameters:
+
+- **In the steps**: a `TVG`'s `t`, `Vext` and `G_frac` may be JAX arrays, and
+  `solve_transient` is differentiable in them in forward mode (a light pulse's height, a
+  delay, a ramp's slope), with a device that is traced or not. `oc`, `relative` and `track`
+  stay concrete. NumPy arrays, and JAX arrays that are not traced, give the same transient to
+  the bit.
+
+### Changed
+
+- **A state hands its derivatives on**: `solve_transient(..., initial=state)` no longer cuts
+  the derivatives of a state that carries them, so a transient split at a step and continued
+  has the unsplit one's derivatives (0.5.0 to 0.6.1 took a state as data; its values are
+  unchanged). A caller that relied on the cut applies `jax.lax.stop_gradient` to the state's
+  arrays.
+
 ## [0.6.1] – 2026-12-05
 
 The solver is 0.6.0's, unchanged: what is new are the scripts and the measurements a

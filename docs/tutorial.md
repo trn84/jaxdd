@@ -370,7 +370,27 @@ r.state(10)                                                  # step 10's state, 
 `final` (always) and `state(k)` (with `profiles=True`) are `TransientState`s: the potential, the
 densities and the ions on every point, the traps' occupations, the internal voltage and the
 time, batch first. Split at any step and continued so, a transient is the unsplit one within the
-Newton tolerance ([model.md](model.md#going-on-from-a-state-jaxdds)).
+Newton tolerance ([model.md](model.md#going-on-from-a-state-jaxdds)), and inside `jax.jvp` or
+`jax.jacfwd` so are its derivatives: the state hands them on.
+
+A transient is differentiable in its steps as well as in its device. Give the `TVG` its
+times, voltages or light as JAX arrays, here the height of a light pulse on a device that is
+not traced:
+
+```python
+import dataclasses
+
+import jax
+import jax.numpy as jnp
+
+pulse = tvg.G_frac > 1.0                         # the steps of the pulse
+
+def voltages(height):
+    steps = dataclasses.replace(tvg, G_frac=jnp.where(pulse, 1.0 + height, 1.0))
+    return solve_transient(batch, steps).V_ext[0]
+
+V, dV_dheight = jax.jvp(voltages, (0.2,), (1.0,))
+```
 
 ### Band diagrams in time, and photon recycling
 

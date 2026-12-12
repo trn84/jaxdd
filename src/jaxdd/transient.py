@@ -314,8 +314,8 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
     else:
         # From a given state: its interior points as the unknowns (the contacts follow from the
         # device), the ions' logarithms where they are mobile, the slots' scales 1, as a step
-        # starts from the steady state.
-        init = jax.lax.stop_gradient(init)
+        # starts from the steady state. The state's derivatives go on with it: a transient
+        # split at a step and continued has the unsplit one's.
         y = jnp.stack([init["V"][1:-1], jnp.log(init["n"][1:-1]), jnp.log(init["p"][1:-1])], -1)
         if ions:
 
@@ -493,6 +493,13 @@ def _solve_batch(batch, t, V, oc, rel, G_frac, track, ctl, recycle, init, tol, m
             (out[7:11] if profiles else None))  # fmt: skip
 
 
+def _rows(values: list):
+    """One row per device: JAX's stack where any row is a JAX array, else NumPy's."""
+    if any(isinstance(v, jax.Array) for v in values):
+        return jnp.stack([jnp.asarray(v) for v in values])
+    return np.stack(values)
+
+
 def _states(full, f_bulk, f_iface, batch, ions, xp):
     """`TransientState`'s arrays from the solver's (batch × … × NP + 2 × 3 or 5): the
     densities from their logarithms, the ions each species' where it is mobile."""
@@ -594,20 +601,28 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
 
     Differentiable in the batch (`batch.device_tree`): each step's derivatives those of its
     converged solution by the implicit function (`batch._converged_jvp`), carried from step to
-    step by the state, in forward mode (`jax.jvp`, `jax.jacfwd`). Where `batch` is traced the
-    result holds JAX arrays, and `ions` (any mobile ions: 5×5 blocks) and `vint` (the internal
+    step by the state, in forward mode (`jax.jvp`, `jax.jacfwd`), and from one transient to the
+    next through `initial`: a state that carries derivatives hands them on. A `TVG`'s `t`, `Vext`
+    and `G_frac` may be JAX arrays, and the transient is differentiable in them (a pulse's
+    height, a delay, a ramp's slope); `oc`, `relative` and `track` set the program and stay
+    concrete. Where `batch`, the state or those arrays are traced the result holds JAX arrays.
+    With a traced `batch`, `ions` (any mobile ions: 5×5 blocks) and `vint` (the internal
     voltage an unknown), which set the program's shape, must be given; else they are read from
     the batch."""
     n = jax.tree_util.tree_leaves(batch)[0].shape[0]
     tvgs = list(tvg) if isinstance(tvg, list | tuple) else [tvg] * n
     if len(tvgs) != n or len({len(t.t) for t in tvgs}) != 1:
         raise ValueError("one tVG for the batch, or one per device, all of one length")
-    t, G, track = (jnp.asarray(np.stack([getattr(x, k) for x in tvgs]))
-                   for k in ("t", "G_frac", "track"))  # fmt: skip
+    # The times, voltages and light may be JAX arrays (traced: a pulse's height, a delay, a
+    # ramp's slope to differentiate in); what sets the program stays concrete (`oc`, `relative`,
+    # `Track`).
+    t, G, Vext = (_rows([getattr(x, k) for x in tvgs]) for k in ("t", "G_frac", "Vext"))
+    track = jnp.asarray(np.stack([x.track for x in tvgs]))
     ctl = {k: jnp.asarray([getattr(x, k) for x in tvgs])
            for k in ("failure_mode", "conv_var", "tol_pois", "tol_dens", "tol_curr")}  # fmt: skip
-    oc = np.stack([t.oc for t in tvgs])
-    V = jnp.asarray(np.where(oc, 0.0, np.stack([t.Vext for t in tvgs])))
+    oc = np.stack([x.oc for x in tvgs])
+    V = jnp.where(oc, 0.0, Vext) if isinstance(Vext, jax.Array) else np.where(oc, 0.0, Vext)
+    t, G, V = jnp.asarray(t), jnp.asarray(G), jnp.asarray(V)
     rel = np.stack([np.zeros(len(x.t), bool) if x.relative is None
                     else np.broadcast_to(np.asarray(x.relative, bool), x.t.shape)
                     for x in tvgs])  # fmt: skip
@@ -616,8 +631,7 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
     if initial is None and (rel & ~(np.cumsum(oc, axis=1) > 0)).any():
         raise ValueError("a voltage relative to the open circuit's needs an open-circuit step "
                          "before it (or a state to go on from, `initial`)")  # fmt: skip
-    traced = _traced(batch)
-    if traced and (ions is None or vint is None):
+    if _traced(batch) and (ions is None or vint is None):
         raise ValueError("a traced batch needs `ions` and `vint` given")
     if ions is None:
         ion = batch["ion"]
@@ -635,6 +649,7 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
         if recycle.shape != (n, NP, NP):
             raise ValueError(f"recycle: one {NP} × {NP} matrix, or one per device ({n})")
     init = None if initial is None else _checked_initial(initial, batch, t, bool(ions))
+    traced = _traced(batch, t, V, G, init)
     with _quiet():
         J, J_ext, V_int, V_ext, ok, its, columns, kept, stop, final, prof = _solve_batch(
             batch, t, V, jnp.asarray(oc, dtype=float), jnp.asarray(rel, dtype=float), G, track,

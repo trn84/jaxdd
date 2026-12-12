@@ -822,6 +822,15 @@ through time, which would hold every state. Under tracing `solve_transient` take
 `vint` as given and returns JAX arrays. `validation/fit_transient.py` fits a transient from
 its own curve.
 
+The tangents also go from one transient to the next through a state (`initial=`): a state
+that carries derivatives hands them on, so a transient split at a step and continued has the
+unsplit one's derivatives (`jax.jacfwd`, to 1e-6 of the largest, with traps, mobile ions and
+at the open circuit; `tests/test_transient_derivatives.py`). And a transient is differentiable
+in its steps, not only in its device: a `TVG`'s `t`, `Vext` and `G_frac` may be JAX arrays, a
+light pulse's height, a delay's length or a ramp's slope traced like a parameter, with a
+device that is not traced or one that is. What sets the program stays concrete: which steps
+are at the open circuit or relative to it, and `Track`.
+
 **Stopping and failures**, as ZimT's main loop has them, per device (`TVG` carries the setup's
 `failureMode`, `convVar` and tolerances). A step not converged: `failureMode` 0 stops the run,
 1 keeps the step, 2 skips it, keeping it only in the steady state (`t = 0`), but stops where the
@@ -873,7 +882,9 @@ start, the contacts follow from the device, the ions' slots start at a scale of 
 steady state. A transient split at any step and continued so gives the unsplit one's currents
 to 1e-11 of their scale and its densities within the Newton tolerance
 (`tests/test_transient_state.py`): only the first step's first guess differs, which is not
-extrapolated from the step before. ZimT's automatic stop counts from the start again.
+extrapolated from the step before. ZimT's automatic stop counts from the start again. The
+state's derivatives go on with it ("Gradients through time"); a state meant as data alone,
+measured or from another model, simply carries none.
 
 ## Impedance (jaxdd's, `solve_impedance`)
 

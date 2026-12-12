@@ -94,7 +94,8 @@ def _device_tree(dev: Device, xp=np) -> dict:
     iface = np.zeros(NP + 1, dtype=bool)
     for i in dev.i1[:-1]:
         iface[i] = True
-    generated = Q * dev.L * xp.sum(dev.h[:-1] * dev.G[:-1]) / xp.sum(dev.h[:-1])
+    lit = dev.G if dev.G2 is None else dev.G + dev.G2  # both profiles' light
+    generated = Q * dev.L * xp.sum(dev.h[:-1] * lit[:-1]) / xp.sum(dev.h[:-1])
     tree = {
         "s": _stencils(dev, xp),
         "ion": _ion_setup(dev),
@@ -206,6 +207,9 @@ def prepare(devices: list[Device]) -> dict:
         for t in trees:
             t["s"].setdefault("tq", np.zeros_like(t["s"]["Nt"]))
             t["s"].setdefault("tcwe", np.zeros_like(t["s"]["Nt"]))
+    if any("G2" in t["s"] for t in trees):  # a second generation profile; the others none
+        for t in trees:
+            t["s"].setdefault("G2", np.zeros_like(t["s"]["G"]))
     for sp in ("a", "c"):  # each species' slots (`solver._slots`) to the most of any device
         most = max(t["ion"][f"{sp}_slots"].shape[0] for t in trees)
         for t in trees:
@@ -334,10 +338,15 @@ def _current_parts(d, full, g_frac, B=bernoulli):
     Vt, x, h, L = d["Vt"], d["x"], d["h"], d["L"]
     NP = x.shape[0] - 2
     rec, G = d["rec"], d["G"]
+    second = d["s"].get("G_add")  # a second profile at its own factor (`transient`)
     if "kln" in d["s"] or "br_on" in d["s"]:  # the rates in the field at `V`
         kd, g_fac = _point_rates(V[:-2], V[1:-1], V[2:], d["s"])
         rec = dict(rec, kd=rec["kd"].at[1:-1].set(kd))
         G = G.at[1:-1].multiply(g_fac)
+        second = None if second is None else second * g_fac
+    gen = G * g_frac
+    if second is not None:
+        gen = gen.at[1:-1].add(second)
     tr = d.get("tr")
     if tr is not None and "fb" in tr:  # over a time step: each carrier's capture (`_bulk_rates`)
         Rn, Rp = _bulk_rates(n, p, dict(rec, tr={"dti": tr["dti"], "fb": tr["fb"]}))
@@ -354,7 +363,7 @@ def _current_parts(d, full, g_frac, B=bernoulli):
     zimt = tr is not None and "zimt_current" in tr
 
     def carrier(sn, Vg, dens, mu, R, R_i, before, dU=0.0):
-        U = R + R_i - G * g_frac + dU
+        U = R + R_i - gen + dU
         U = U.at[0].set(0.0).at[-1].set(0.0)
         if tr is not None:
             # ZimT's takes the left contact's change too (a finite surface recombination moves
@@ -404,7 +413,7 @@ def _current_parts(d, full, g_frac, B=bernoulli):
         dV, dV_before = jnp.diff(V), jnp.diff(tr["V"])
         parts["JD"] = sign * d["eps"][: NP + 1] * (dV - dV_before) * tr["dti"] / (L * h[: NP + 1])
     direct = rec["kd"] * (n * p - _degenerate(rec, n, p)["ni2"])
-    points = {"V": V, "n": n, "p": p, "gen": G * g_frac, "direct": direct, "bulk_n": Rn - direct,
+    points = {"V": V, "n": n, "p": p, "gen": gen, "direct": direct, "bulk_n": Rn - direct,
               "bulk_p": Rp - direct, "int_n": R_int[0], "int_p": R_int[1]}  # fmt: skip
     if "an" in rec:  # Auger (jaxdd's), apart from the traps' recombination
         auger = _auger(n, p, _degenerate(rec, n, p))

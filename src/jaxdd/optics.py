@@ -42,7 +42,7 @@ import numpy as np
 from jaxdd.constants import Q
 
 __all__ = ["LAMBDA_STEP", "absorptance", "generation", "optical_data", "shifted_indices",
-           "shifted_wavelengths"]  # fmt: skip
+           "shifted_wavelengths", "spectrum_on"]  # fmt: skip
 
 #: SIMsalabim's `lambdaStep` and `minDeltaLambda` (m), and its `h` and `c`.
 LAMBDA_STEP = 1e-9
@@ -101,6 +101,15 @@ def _nk(data: np.ndarray, lambdas: np.ndarray) -> np.ndarray:
     return _interpolate(lambdas, data[:, 0], data[:, 1]) + 1j * _interpolate(
         lambdas, data[:, 0], data[:, 2]
     )
+
+
+def spectrum_on(text: str, lambdas: np.ndarray, name: str = "spectrum") -> np.ndarray:
+    """A spectrum file's irradiance (a header, then wavelength in m and W m⁻² per m of
+    wavelength) on the wavelengths `lambdas`, interpolated as SIMsalabim's."""
+    spectrum = _table(text, 2)
+    if np.any(np.diff(spectrum[:, 0]) < 0.999 * MIN_DELTA_LAMBDA):
+        raise ValueError(f"{name}: wavelengths closer than {MIN_DELTA_LAMBDA} m")
+    return _interpolate(lambdas, spectrum[:, 0], spectrum[:, 1])
 
 
 def shifted_wavelengths(lambdas, dE):
@@ -182,10 +191,7 @@ def optical_data(setup, layers) -> dict:
     back, L_back = _optical_layers(setup, "nkBack", "L_back")
     n = np.stack(([nk(setup.raw["nkTCO"])] if tco else []) + [nk(file) for file in front] + stack
                  + [nk(file) for file in back] + [nk(setup.raw["nkBE"])])  # fmt: skip
-    spectrum = _table(setup.read(setup.raw["spectrum"]), 2)
-    if np.any(np.diff(spectrum[:, 0]) < 0.999 * MIN_DELTA_LAMBDA):
-        raise ValueError(f"spectrum: wavelengths closer than {MIN_DELTA_LAMBDA} m")
-    AM = _interpolate(lambdas, spectrum[:, 0], spectrum[:, 1])
+    AM = spectrum_on(setup.read(setup.raw["spectrum"]), lambdas)
     # The glass's front reflection; SIMsalabim sets it to 0 for n = 1 exactly.
     R_glass = np.where(n_sub == 1.0, 0.0, np.abs(((1 - n_sub) / (1 + n_sub)) ** 2))
     return {"lambdas": lambdas, "n_sub": n_sub, "n": n, "AM": AM, "R_glass": R_glass,

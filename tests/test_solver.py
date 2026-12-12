@@ -800,13 +800,14 @@ def test_automatic_stop_reproduces_zimt(case: str) -> None:
 
 
 def test_states_compare_as_zimt_compares_them() -> None:
-    """`_states_equal` as ZimT's `States_Are_Equal`: never at another `G_frac` or with the
-    potentials apart by `tolPois`; then by `convVar` the densities (1), the current within
-    `tolCurr` or the smaller `errJ` (2), either (3) or both (4)."""
+    """`_states_equal` as ZimT's `States_Are_Equal`: never at another `G_frac` (or another
+    factor of the second profile, jaxdd's) or with the potentials apart by `tolPois`; then by
+    `convVar` the densities (1), the current within `tolCurr` or the smaller `errJ` (2),
+    either (3) or both (4)."""
     from jaxdd.transient import _states_equal
 
     base = {"V": jnp.zeros(4), "n": jnp.ones(4), "p": jnp.ones(4), "a": jnp.zeros(4),
-            "c": jnp.zeros(4), "J": 1.0, "err": 0.0, "G": 1.0}  # fmt: skip
+            "c": jnp.zeros(4), "J": 1.0, "err": 0.0, "G": 1.0, "G2": 0.0}  # fmt: skip
     dens_off = dict(base, n=jnp.ones(4) * (1 + 1e-5))  # densities apart, current equal
     curr_off = dict(base, J=1.1)  # the current apart, densities equal
     ctl = {"tol_pois": 1e-6, "tol_dens": 1e-6, "tol_curr": 1e-3}
@@ -817,6 +818,7 @@ def test_states_compare_as_zimt_compares_them() -> None:
         assert bool(_states_equal(base, dens_off, c)) == with_dens_off, cv
         assert bool(_states_equal(base, curr_off, c)) == with_curr_off, cv
         assert not _states_equal(base, dict(base, G=0.5), c)
+        assert not _states_equal(base, dict(base, G2=0.5), c)
         assert not _states_equal(base, dict(base, V=jnp.full(4, 1e-6)), c)
     loose = dict(curr_off, err=0.2)  # within both states' errJ
     assert bool(_states_equal(dict(base, err=0.3), loose, dict(ctl, conv_var=2)))

@@ -256,6 +256,8 @@ def _stencils(dev: Device, xp=np) -> dict[str, jnp.ndarray]:
         out["an"], out["ap"] = dev.auger_n[i], dev.auger_p[i]
     if dev.trap_charge is not None:  # charged bulk traps, only where there are any
         out["tq"], out["tcwe"] = dev.trap_charge[i], dev.trap_cwe[i]
+    if dev.G2 is not None:  # a second generation profile, which a transient's steps scale
+        out["G2"] = dev.G2[i]
     if dev.interface is not None:  # on the edges (`Device.interface`), only where there are any
         out["ti"] = dict(dev.interface)
         if dev.statistics != "boltzmann":  # each edge's two points' 1/N_c (`_interface_edges`)
@@ -996,6 +998,8 @@ def _row(left, mid, right, s, Vt, g_frac, la, lc, B=bernoulli):
         s = dict(s, kd=kd)
     Rn, Rp = _bulk_rates(n[1], p[1], s)
     gen = s["G"] * g_frac * g_fac
+    if "G_add" in s:  # a second profile at its own factor (`transient`), dissociating alike
+        gen = gen + s["G_add"] * g_fac
     if "G_rec" in s:  # recycled photons (`transient`, from the state before the step)
         gen = gen + s["G_rec"]
     elec = lo_n * n[0] + m_n * n[1] + up_n * n[2] + s["fac"] * (gen - Rn)
@@ -1103,12 +1107,15 @@ def _assemble(full, s, Vt, g_frac, la, lc, B=bernoulli):
         s = dict(s, kd=kd)
         # R is linear in k_direct, the generation in its factor.
         ni2 = _degenerate(s, nm, pm)["ni2"]
-        dnet_V = tuple(s["G"] * g_frac * dg - (nm * pm - ni2) * dk for dk, dg in tangents)
+        made = s["G"] * g_frac + s["G_add"] if "G_add" in s else s["G"] * g_frac
+        dnet_V = tuple(made * dg - (nm * pm - ni2) * dk for dk, dg in tangents)
     # Each carrier's rate (`_bulk_rates`; equal in the steady state) and its derivatives in
     # (ln n, ln p).
     (Rn, Rp), (dRn_n, dRp_n) = jax.jvp(lambda a: _bulk_rates(a, pm, s), (nm,), (nm,))
     _, (dRn_p, dRp_p) = jax.jvp(lambda b: _bulk_rates(nm, b, s), (pm,), (pm,))
     gen = s["G"] * g_frac * g_fac
+    if "G_add" in s:  # a second profile at its own factor (`transient`), dissociating alike
+        gen = gen + s["G_add"] * g_fac
     if "G_rec" in s:  # recycled photons (`transient`, from the state before the step)
         gen = gen + s["G_rec"]
     dV_mid = zm if dnet_V is None else dnet_V[1]

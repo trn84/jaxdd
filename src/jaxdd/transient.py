@@ -259,7 +259,7 @@ def _states_equal(A, B, ctl):
     by = jnp.where(cv == 1, dens, jnp.where(cv == 2, curr, jnp.where(cv == 3, curr | dens,
                                                                       curr & dens)))  # fmt: skip
     same_v = norm(A["V"] - B["V"]) < ctl["tol_pois"]
-    return (A["G"] == B["G"]) & same_v & by
+    return (A["G"] == B["G"]) & (A["G2"] == B["G2"]) & same_v & by
 
 
 #: The internal voltage's first guess at an open circuit in the steady state (`t = 0`), from
@@ -267,8 +267,8 @@ def _states_equal(A, B, ctl):
 OC_GUESS = 0.0
 
 
-def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_iter, ions,
-               vint, ion_last, zimt_current, profiles=False, drift=False):  # fmt: skip
+def _solve_one(d, t, V, oc, rel, G_frac, G2_frac, track, ctl, recycle, init, B, tol, max_iter,
+               ions, vint, ion_last, zimt_current, profiles=False, drift=False):  # fmt: skip
     """One device through its steps: the start as SIMsalabim's (`Init_Pot_Dens_Ions_Traps`,
     Poisson at the first voltage), then each step by Newton from the one before; or, with `init`
     (a `TransientState` as a dict of this device's arrays), from that state, as the step after
@@ -278,7 +278,9 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
     voltage is one more unknown of each step (`batch._vint_row`), the external voltage `V` its
     target (where `oc` is 0); where `rel` is 1, `V` is added to the external voltage of the last
     open-circuit step kept (`TVG.relative`), which the loop carries, so that its derivatives
-    in the device's parameters reach the steps after it. `ion_last` and `zimt_current`: ZimT's
+    in the device's parameters reach the steps after it. `G2_frac`: each step's factor of the
+    device's second generation profile (`s["G2"]`, where it has one), added to the first's
+    at `G_frac`. `ion_last` and `zimt_current`: ZimT's
     currents (`solve_transient`'s `zimt_ion_currents` and `zimt_current`). The steps' `track`
     and the setup's control `ctl` (`failureMode`, `convVar` and its tolerances) decide, as in
     ZimT's main loop, which steps are kept, where the run stops, and so each step's `Δt`: from
@@ -343,10 +345,13 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
             return full
         return jnp.concatenate([_free_ends(full[:, :3], s), full[:, 3:]], -1)
 
-    def stencils(before, dti_k, fb, fi):
-        """The step's stencils and device: the state before it, the traps' occupations, and
-        with `recycle` the photons of its radiative recombination reabsorbed, a generation."""
+    def stencils(before, dti_k, fb, fi, g2_k):
+        """The step's stencils and device: the state before it, the traps' occupations, the
+        second generation profile at its factor, and with `recycle` the photons of its
+        radiative recombination reabsorbed, a generation."""
         s_k = _time_terms(s, before, dti_k, fb, fi if traps else None)
+        if "G2" in s:
+            s_k = dict(s_k, G_add=s["G2"] * g2_k)
         if recycle is not None:
             n_b, p_b = jnp.exp(before[1:-1, 1]), jnp.exp(before[1:-1, 2])
             ni2 = _degenerate(s, n_b, p_b)["ni2"]  # another statistics' equilibrium
@@ -366,26 +371,26 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
 
     fm = ctl["failure_mode"]
 
-    def summary(full, J, err, G):  # what two states compare by (`_states_equal`)
+    def summary(full, J, err, G, G2):  # what two states compare by (`_states_equal`)
         if ions:
             ma, mc = _ion_membership(ion)
             a, c = jnp.exp(full[:, 3]) * ma, jnp.exp(full[:, 4]) * mc
         else:
             a = c = jnp.zeros_like(full[:, 0])
         return {"V": full[:, 0], "n": jnp.exp(full[:, 1]), "p": jnp.exp(full[:, 2]), "a": a,
-                "c": c, "J": J, "err": err, "G": G}  # fmt: skip
+                "c": c, "J": J, "err": err, "G": G, "G2": G2}  # fmt: skip
 
     def step(carry, x):
         carry, V_ref = carry
         (y, logs, y_prev, logs_prev, V_now, V_before, J_ext_now, dti_now, fb, fi, first,
          t_last, track_curr, cur, ref, count, stop) = carry  # fmt: skip
-        t_k, V_k, oc_k, rel_k, G_k, track_k = x
+        t_k, V_k, oc_k, rel_k, G_k, g2_k, track_k = x
         # A voltage relative to the last open-circuit step's (`TVG.relative`).
         V_k = jnp.where(rel_k > 0, V_ref + V_k, V_k)
         # Δt from the last step kept (ZimT's `Read_tVG` from `curr.tijd`); t = 0 the steady state.
         dti_k = jnp.where(t_k == 0, 0.0, 1.0 / jnp.where(t_k > t_last, t_k - t_last, 1.0))
         before = full_of(y, V_now, dti_now)
-        s_k, d_k = stencils(before, dti_k, fb, fi)
+        s_k, d_k = stencils(before, dti_k, fb, fi, g2_k)
         # The start: the last two states extrapolated linearly in time (ZimT's
         # `Extrapolate_Solution`, in V and ln n), held to one Newton step's caps; none from or
         # into a steady state.
@@ -432,7 +437,8 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
         old = (y, logs, y_prev, logs_prev, V_now, V_before, J_ext_now, dti_now, fb, fi)
         new = jax.tree_util.tree_map(lambda a, b: jnp.where(keep, a, b), new, old)
         cur = jax.tree_util.tree_map(lambda a, b: jnp.where(keep, a, b),
-                                     summary(after, J, columns["errJ"], G_k), cur)  # fmt: skip
+                                     summary(after, J, columns["errJ"], G_k, g2_k),
+                                     cur)  # fmt: skip
         track_curr = jnp.where(keep, track_k, track_curr)
         t_last = jnp.where(keep, t_k, t_last)
         # The automatic stop, by the last state kept (ZimT's `curr.Track`): 1 makes it the
@@ -463,7 +469,7 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
         fb0 = init["f_bulk"]
         fi0 = init["f_interface"] if traps else jnp.zeros(())
         V0, J0, dti0, t0 = init["V_int"], init["J_ext"], init["dti"], init["t"]
-    blank = summary(full_of(y, V0, 0.0), 0.0, 0.0, -1.0)
+    blank = summary(full_of(y, V0, 0.0), 0.0, 0.0, -1.0, 0.0)
     zero = jnp.asarray(0)
     start = (y, logs, y, logs, V0, V0, J0, dti0, fb0, fi0, jnp.array(True), t0, zero, blank,
              blank, zero, zero)  # fmt: skip
@@ -471,7 +477,8 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
     # voltage where the transient goes on from one (`read_tvg` and `solve_transient` refuse a
     # relative step with neither before it).
     V_ref0 = V0 + d["R_series"] * J0 if init is not None else jnp.zeros_like(V[0])
-    (end, _), out = jax.lax.scan(step, (start, V_ref0), (t, V, oc, rel, G_frac, track))
+    (end, _), out = jax.lax.scan(step, (start, V_ref0),
+                                 (t, V, oc, rel, G_frac, G2_frac, track))  # fmt: skip
     y_e, V_e, J_e, dti_e, fb_e, fi_e, t_e = (end[k] for k in (0, 4, 6, 7, 8, 9, 11))
     final = (snapshot(full_of(y_e, V_e, dti_e)), fb_e, fi_e, V_e, J_e, dti_e, t_e)
     return (*out, end[-1], final)
@@ -480,13 +487,13 @@ def _solve_one(d, t, V, oc, rel, G_frac, track, ctl, recycle, init, B, tol, max_
 @functools.partial(jax.jit, static_argnames=("bernoulli_name", "max_iter", "ions", "vint",
                                              "ion_last", "zimt_current", "profiles",
                                              "drift"))  # fmt: skip
-def _solve_batch(batch, t, V, oc, rel, G_frac, track, ctl, recycle, init, tol, max_iter,
-                 bernoulli_name, ions, vint, ion_last, zimt_current, profiles=False,
+def _solve_batch(batch, t, V, oc, rel, G_frac, G2_frac, track, ctl, recycle, init, tol,
+                 max_iter, bernoulli_name, ions, vint, ion_last, zimt_current, profiles=False,
                  drift=False):  # fmt: skip
     one = functools.partial(_solve_one, B=BERNOULLI[bernoulli_name], tol=tol, max_iter=max_iter,
                             ions=ions, vint=vint, ion_last=ion_last, zimt_current=zimt_current,
                             profiles=profiles, drift=drift)  # fmt: skip
-    out = jax.vmap(one)(batch, t, V, oc, rel, G_frac, track, ctl, recycle, init)
+    out = jax.vmap(one)(batch, t, V, oc, rel, G_frac, G2_frac, track, ctl, recycle, init)
     J, J_ext, V_int, ok, its, columns, kept = out[:7]
     V_ext = V_int + J_ext * batch["R_series"][:, None]
     return (J, J_ext, V_int, V_ext, ok, its, columns, kept, out[-2], out[-1],
@@ -606,6 +613,10 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
     and `G_frac` may be JAX arrays, and the transient is differentiable in them (a pulse's
     height, a delay, a ramp's slope); `oc`, `relative` and `track` set the program and stay
     concrete. Where `batch`, the state or those arrays are traced the result holds JAX arrays.
+    With `TVG.G2_frac` (jaxdd's) each step's generation is the device's profile at `G_frac` plus
+    its second profile (`genProfile2`: another light's) at `G2_frac`, a pulse of another
+    wavelength on a bias light; it may be a JAX array too. The steady-state solvers do not take
+    the second profile.
     With a traced `batch`, `ions` (any mobile ions: 5×5 blocks) and `vint` (the internal
     voltage an unknown), which set the program's shape, must be given; else they are read from
     the batch."""
@@ -623,6 +634,12 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
     oc = np.stack([x.oc for x in tvgs])
     V = jnp.where(oc, 0.0, Vext) if isinstance(Vext, jax.Array) else np.where(oc, 0.0, Vext)
     t, G, V = jnp.asarray(t), jnp.asarray(G), jnp.asarray(V)
+    # The second generation profile's factor (`TVG.G2_frac`), 0 where a `TVG` gives none.
+    G2 = jnp.asarray(_rows([np.zeros(len(x.t)) if x.G2_frac is None else x.G2_frac
+                            for x in tvgs]))  # fmt: skip
+    if "G2" not in batch["s"] and any(x.G2_frac is not None for x in tvgs):
+        raise ValueError("G2_frac: the batch's devices have no second generation profile "
+                         "(genProfile2)")  # fmt: skip
     rel = np.stack([np.zeros(len(x.t), bool) if x.relative is None
                     else np.broadcast_to(np.asarray(x.relative, bool), x.t.shape)
                     for x in tvgs])  # fmt: skip
@@ -649,11 +666,11 @@ def solve_transient(batch, tvg: TVG | list[TVG], tol=1e-10, max_iter=200, bernou
         if recycle.shape != (n, NP, NP):
             raise ValueError(f"recycle: one {NP} × {NP} matrix, or one per device ({n})")
     init = None if initial is None else _checked_initial(initial, batch, t, bool(ions))
-    traced = _traced(batch, t, V, G, init)
+    traced = _traced(batch, t, V, G, G2, init)
     with _quiet():
         J, J_ext, V_int, V_ext, ok, its, columns, kept, stop, final, prof = _solve_batch(
-            batch, t, V, jnp.asarray(oc, dtype=float), jnp.asarray(rel, dtype=float), G, track,
-            ctl, recycle, init, tol, max_iter, bernoulli_name, bool(ions), bool(vint),
+            batch, t, V, jnp.asarray(oc, dtype=float), jnp.asarray(rel, dtype=float), G, G2,
+            track, ctl, recycle, init, tol, max_iter, bernoulli_name, bool(ions), bool(vint),
             bool(zimt_ion_currents), bool(zimt_current), bool(profiles),
             ion_flux == "modified-drift",
         )  # fmt: skip

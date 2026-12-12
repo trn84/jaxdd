@@ -392,6 +392,17 @@ def voltages(height):
 V, dV_dheight = jax.jvp(voltages, (0.2,), (1.0,))
 ```
 
+Where the pulse is another light than the bias (a laser on a white LED), give the device a
+second generation profile, in the setup `genProfile2 = laser_profile.txt` (or `calc` with
+`spectrum2`), and the steps its factor, `G2_frac`, beside `G_frac` for the bias light
+([model.md](model.md#recombination-and-generation), "A second profile in time"):
+
+```python
+steps = dataclasses.replace(tvg, G_frac=np.ones(len(tvg.t)),       # the bias light, constant
+                            G2_frac=np.where(pulse, 0.4, 0.0))     # the laser's pulse
+r = solve_transient(batch, steps)
+```
+
 ### Band diagrams in time, and photon recycling
 
 A photoluminescence decay of a film without contacts is a transient like any other: a free film

@@ -58,6 +58,20 @@ A transient's derivatives beyond its device's parameters:
   stay concrete. NumPy arrays, and JAX arrays that are not traced, give the same transient to
   the bit.
 
+A second light in a transient:
+
+- **A second generation profile with its own factor in time** (jaxdd's): the setup's
+  `genProfile2` (a file as `genProfile`'s, or `calc` with `spectrum2`: the stack under another
+  spectrum) is another light's profile on the device (`Device.G2`, `Structure.gen2_mode`;
+  parameters `gen2_x`, `gen2_G` or `spectrum2`), and `TVG.G2_frac` (in a `tVGFile` a fifth
+  column named `G2_frac` in the header) scales it step by step, added to the first profile at
+  `G_frac`: a pulse of another wavelength on a bias light. In the continuity equations, the
+  terminal current, ZimT's columns and the field-dependent generation; the current scale is
+  both profiles'. In `solve_transient` alone; the steady-state solvers take the first profile.
+  Differentiable in the factor and in the second profile's parameters. Without `genProfile2`
+  every result is the same to the bit. `optics.spectrum_on` reads a spectrum file onto the
+  wavelengths.
+
 ### Changed
 
 - **A state hands its derivatives on**: `solve_transient(..., initial=state)` no longer cuts

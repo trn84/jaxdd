@@ -396,6 +396,32 @@ The generation profile (`Init_Generation_Profile`) comes in one of three ways, a
 
   In JAX (`xp=jax.numpy`) it is differentiable in the thicknesses, the shifts and the factors.
 
+**A second profile in time** (jaxdd's). A transient scales the device's profile by each step's
+`G_frac`: one light, brighter or darker. A pulse of another wavelength on a bias light (the
+laser of a transient photovoltage on a white LED) is absorbed elsewhere in the device, and
+needs `G(x)·G_frac(t) + G₂(x)·G2_frac(t)`. The setup's `genProfile2` names the second light's
+profile, at a factor of 1: a file as `genProfile`'s (stretched to the device, zero in layers
+with `layerGen = 0`), or `calc` with `spectrum2`, the same stack under the second light's
+spectrum (with `genProfile = calc`; `spectrum2` is then a parameter on the wavelengths, as
+`spectrum` is, the file's `gen2_x`, `gen2_G` likewise). The steps give its factor as
+`TVG.G2_frac`, in a `tVGFile` a fifth column that the header names:
+
+```
+t      Vext  G_frac  Track  G2_frac
+0      oc    1       0      0
+1e-9   oc    1       0      0.4
+```
+
+Both profiles dissociate alike where the generation depends on the field, both enter the
+continuity equations, the terminal current and ZimT's columns, and the device's current scale
+is the generation current of the two at a factor of 1. The second profile acts in
+`solve_transient` alone: the steady-state solvers (`solve_jv`, `solve_batch`, `solve_states`,
+`solve_impedance`) take the first. Without `genProfile2` nothing changes, to the bit; a batch
+takes devices with and without it. Tested against the one-profile transient: the device's own
+profile as its second one with `G_frac` shared between the two factors, and another profile
+alone against a device whose own it is (`tests/test_second_profile.py`). Neither SimSS nor
+ZimT reads `genProfile2`.
+
 ### Field-dependent generation (`Calc_Dissociation`, Braun)
 
 In a layer with `fieldDepG = 1` light makes bound pairs at a distance `r` that dissociate with
@@ -811,6 +837,10 @@ voltage of the ramp with it (`tests/test_transient_relative.py`, against finite 
 the whole protocol). A transient that goes on from a state (`initial=`) takes the state's
 external voltage as the reference until its own first open-circuit step. Without a relative
 step a transient is the same to the bit. ZimT does not read such a file.
+
+**A second light** (jaxdd's): `TVG.G2_frac` scales the device's second generation profile
+(`genProfile2`) step by step, beside `G_frac` for the first ("Recombination and generation",
+"A second profile in time"); it may be a JAX array, like `G_frac`.
 
 **Gradients through time.** A transient is differentiable in its parameters
 (`batch.device_tree`, as the steady state's for its fits): each step's derivatives are those

@@ -165,7 +165,11 @@ class TVG:
     `relative` (jaxdd's, per step, None for none): where true, the step's `Vext` is added to the
     external voltage of the last open-circuit step kept before it, so that a ramp starts from
     the voltage the device has reached (a photo-CELIV after its delay), whatever that is; in
-    a `tVGFile` such a step's voltage is written `oc+0.1`, `oc-0.5` (`read_tvg`)."""
+    a `tVGFile` such a step's voltage is written `oc+0.1`, `oc-0.5` (`read_tvg`).
+
+    `G2_frac` (jaxdd's, per step, None for none): the factor of the device's second generation
+    profile (`genProfile2`) at each step, as `G_frac` is the first's: a pulse of another light
+    on a bias light. In a `tVGFile` a fifth column, named `G2_frac` in the header."""
 
     t: np.ndarray
     Vext: np.ndarray
@@ -179,6 +183,7 @@ class TVG:
     tol_dens: float = 1e-6
     tol_curr: float = 1e-3
     relative: np.ndarray | None = None
+    G2_frac: np.ndarray | None = None
 
 
 def read_tvg(setup: Setup) -> TVG:
@@ -190,11 +195,15 @@ def read_tvg(setup: Setup) -> TVG:
 
     jaxdd's, which ZimT does not read: a voltage `oc` followed by a signed number (`oc+0.1`,
     `oc-0.5`, `oc+0`) is that many volts from the external voltage of the last open-circuit
-    step before it (`TVG.relative`); one with no open-circuit step before it is refused."""
+    step before it (`TVG.relative`); one with no open-circuit step before it is refused. And a
+    fifth column where the header names it `G2_frac`: the second generation profile's factor
+    (`TVG.G2_frac`); without that word a fifth column is ignored as before."""
     name = setup.raw["tVGFile"]
     lines = iter(setup.text("tVGFile").splitlines())
+    second = False
     for line in lines:
         if "".join(line.lower().split())[:16] == "tvextg_fractrack":
+            second = [w.lower() for w in line.split()][4:5] == ["g2_frac"]
             break
     else:
         raise ValueError(f"Could not find correct header 't Vext G_frac Track' in {name}.")
@@ -207,6 +216,7 @@ def read_tvg(setup: Setup) -> TVG:
         try:
             t, v, g, track = (fields + [""] * 4)[:4]
             t, g = float(t), float(g)
+            g2 = float((fields + [""] * 5)[4]) if second else 0.0  # none: the offending line
             oc = v.lower() == "oc"
             # jaxdd's: `oc+0.1`, `oc-0.5`, volts from the last open-circuit step's voltage
             relative = not oc and v[:2].lower() == "oc" and v[2:3] in ("+", "-")
@@ -234,13 +244,13 @@ def read_tvg(setup: Setup) -> TVG:
             raise ValueError("A voltage relative to the open circuit's (oc+..., oc-...) needs an "
                              f"open-circuit step before it; at t = {t}")  # fmt: skip
         opened |= oc
-        rows.append((t, v, oc, g, int(track), dti, relative))
+        rows.append((t, v, oc, g, int(track), dti, relative, g2))
         previous = t
         if len(rows) == 1:  # ZimT forgets the first line's Track=1 (its main loop resets it)
             reference = False
     if not rows or rows[0][0] != 0:
         raise ValueError("tVGFile did not specify steady-state (t=0)")
-    t, v, oc, g, track, dti, relative = (np.array(c) for c in zip(*rows, strict=True))
+    t, v, oc, g, track, dti, relative, g2 = (np.array(c) for c in zip(*rows, strict=True))
     raw = setup.raw
     failure_mode, conv_var = int(raw.get("failureMode", 1)), int(raw.get("convVar", 1))
     if failure_mode not in (0, 1, 2):
@@ -251,7 +261,8 @@ def read_tvg(setup: Setup) -> TVG:
                failure_mode=failure_mode, conv_var=conv_var,
                tol_pois=float(raw.get("tolPois", 1e-6)), tol_dens=float(raw.get("tolDens", 1e-6)),
                tol_curr=float(raw.get("tolCurr", 1e-3)),
-               relative=relative.astype(bool) if relative.any() else None)  # fmt: skip
+               relative=relative.astype(bool) if relative.any() else None,
+               G2_frac=g2 if second else None)  # fmt: skip
 
 
 def ion_regions(setup: Setup, species: str) -> list[tuple[int, int, bool]]:

@@ -24,7 +24,7 @@ import numpy as np
 
 from jaxdd import statistics as carrier_statistics
 from jaxdd.constants import EPS_0, K_B, Q
-from jaxdd.optics import HC_Q, optical_data
+from jaxdd.optics import HC_Q, optical_data, spectrum_on
 from jaxdd.optics import generation as optics_generation
 from jaxdd.simss_input import Layer, Setup, ion_region_problems, ion_regions
 
@@ -323,6 +323,10 @@ class Device:
     # when empty (1 a donor, 0 an acceptor). None without.
     trap_charge: np.ndarray | None = None
     trap_cwe: np.ndarray | None = None
+    # A second generation profile (jaxdd's, `genProfile2`), at `G2_frac` = 1 and 0 on the
+    # electrodes: another light's, which a transient scales by its own factor in time
+    # (`TVG.G2_frac`). None without; the steady-state solvers do not take it.
+    G2: np.ndarray | None = None
     # The field-dependent mobility (SIMsalabim's `mobnDep`, `mobpDep` = 1, Poole–Frenkel):
     # μ = μ₀·exp(γ·√|F|) on each interval, `F` its field; here `(k_n, k_p)` on the interleaved
     # mesh, `k = γ/√(L·h)` (so `γ·√|F| = k·√|ΔV|`), 0 at the interfaces (their transfer mobility)
@@ -430,6 +434,8 @@ class Structure:
     #: `G_ehp`) or "calc" (the transfer-matrix method, `optics.optical_data`).
     gen_mode: str = "file"
     optics: dict | None = None
+    #: The second generation profile (jaxdd's `genProfile2`): "none", "file" or "calc".
+    gen2_mode: str = "none"
     left_elec: int = -1
     curr_diff: bool = False  # `currDiffInt = 1` (`Device.curr_diff`)
     #: Whether any layer bounds its ions by their sites (a finite `N_max_anion` or
@@ -631,7 +637,8 @@ def device_parameters(
     calc`) adds jaxdd's `spectrum` (the spectral irradiance on the structure's wavelengths,
     `structure.optics["lambdas"]`, the setup's file interpolated) and, where the setup has
     optical-only layers (`nkFront`, `nkBack`), their thicknesses `L_front`, `L_back` (m, each
-    over its layers); the surface recombination velocities
+    over its layers); a second generation profile (`genProfile2`, jaxdd's) its file's `gen2_x`,
+    `gen2_G` or its spectrum `spectrum2`; the surface recombination velocities
     `S_n_L`, `S_p_L`, `S_n_R`, `S_p_R` (m/s, negative infinite), acting as `surface` says
     (`SURFACE_MODELS`); `langevin` which mobilities the Langevin rate takes
     (`LANGEVIN_MOBILITIES`); `braun` how the field-dependent generation's dissociation
@@ -831,6 +838,21 @@ def device_parameters(
         for name in ("L_front", "L_back"):
             if len(structure.optics[name]):
                 extra[name] = structure.optics[name].copy()
+    # jaxdd's second generation profile, another light's (a pulse of another wavelength on a
+    # bias light), which a transient scales by its own factor (`TVG.G2_frac`): from a file as
+    # `genProfile`'s, or the stack's with another spectrum (`spectrum2`).
+    second = setup.raw.get("genProfile2", "none")
+    mode2 = {"none": "none", "calc": "calc"}.get(second.lower(), "file")
+    if mode2 == "calc":
+        if mode != "calc" or "spectrum2" not in setup.raw:
+            raise ValueError("genProfile2 = calc takes the stack of genProfile = calc and the "
+                             "second light's spectrum, spectrum2")  # fmt: skip
+        extra["spectrum2"] = spectrum_on(setup.read(setup.raw["spectrum2"], "spectrum2"),
+                                         structure.optics["lambdas"], "spectrum2")  # fmt: skip
+    elif mode2 == "file":
+        table2 = np.loadtxt(io.StringIO(setup.text("genProfile2")), skiprows=1)
+        extra["gen2_x"], extra["gen2_G"] = table2[:, 0].copy(), table2[:, 1].copy()
+    structure = dataclasses.replace(structure, gen2_mode=mode2)
     structure = dataclasses.replace(structure, ion_sites=bool(any(
         np.isfinite(params[name]).any() for name in ION_SITE_PARAMETERS)), auger=bool(any(
         (params[name] > 0).any() for name in AUGER_PARAMETERS)))  # fmt: skip
@@ -1016,6 +1038,16 @@ def device_arrays(structure: Structure, p: dict, xp=np) -> Device:
     else:
         G = _generation(p["gen_x"], p["gen_G"], x, lid, st.layer_gen, total, xp)
     G = xp.where(interior, G, 0.0)
+    G2 = None  # the second profile (`genProfile2`, jaxdd's)
+    if st.gen2_mode == "calc":
+        G2 = optics_generation(st.optics, x, lid, [p["L"][k] for k in range(len(st.layer_gen))],
+                               st.layer_gen, xp, p.get("dE_nk"), front=p.get("L_front"),
+                               back=p.get("L_back"), spectrum=p["spectrum2"],
+                               k_scale=p.get("k_scale"))  # fmt: skip
+    elif st.gen2_mode == "file":
+        G2 = _generation(p["gen2_x"], p["gen2_G"], x, lid, st.layer_gen, total, xp)
+    if G2 is not None:
+        G2 = xp.where(interior, G2, 0.0)
 
     ions = {}
     for species in ("anion", "cation"):
@@ -1091,7 +1123,7 @@ def device_arrays(structure: Structure, p: dict, xp=np) -> Device:
         k_direct=k_direct,
         srh_Nt=srh["Nt"], srh_Cn=srh["Cn"], srh_Cp=srh["Cp"],
         srh_nt0=srh["nt0"], srh_pt0=srh["pt0"],
-        G=G,
+        G=G, G2=G2,
         offset_n=E_c - E_c[0] + dos, offset_p=E_v - E_v[0] - dos,
         V0=0.5 * (-W_L + W_R), VL=0.5 * (W_L - W_R),
         # the bands' densities at the contacts' Fermi level (`statistics.density`)

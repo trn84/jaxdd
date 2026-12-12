@@ -7,6 +7,16 @@ the API, and says so here.
 
 ## [Unreleased]
 
+## [0.7.0] – 2026-12-12
+
+What a joint fit of several measurements of one device needs: trap levels of mixed types, a
+ramp from the device's own voltage, the optical stack beyond SIMsalabim's, derivatives through
+a transient's state and in its steps, and a second light. An input without the new keys
+solves as before, to the bit (the committed cases of `tests/data`), and the benchmarks run as
+fast as 0.6.1's (within 0.3 % on an RTX 4070 Ti SUPER). One change in behaviour: a state a
+transient goes on from hands its derivatives on (below, "Changed"); and a trap file's header
+with jaxdd's columns out of order is refused where it was read wrongly.
+
 ### Added
 
 What a joint fit of an organic cell's J-V curves and transients (TPV, charge extraction,
@@ -485,7 +495,8 @@ of devices on CPUs and NVIDIA GPUs, differentiable in the input's parameters.
   depletion zones; ZimT's `varFile` is not written. A transient is not split across several GPUs.
 - AMD GPUs: prepared for the MI50 (gfx906, JAX 0.4.31 in a ROCm image), not yet measured.
 
-[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/trn84/jaxdd/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/trn84/jaxdd/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/trn84/jaxdd/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/trn84/jaxdd/compare/v0.4.0...v0.5.0

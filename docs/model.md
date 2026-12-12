@@ -339,6 +339,61 @@ The generation profile (`Init_Generation_Profile`) comes in one of three ways, a
   wavelengths, as SIMsalabim's are, that is every `λ'` at a zero shift. The photon-recycling
   kernel (`jaxdd.recycling`) does not follow the shift: its `α(E)` is the caller's.
 
+  **A factor on `k`** (jaxdd's, 1 by default): a layer's `k_scale` (in its file or the dict,
+  `device.OPTICS_PARAMETERS`) multiplies the `k` of its n,k data, after the shift, at every
+  wavelength; `n` stays. It corrects an absorption whose amplitude the data have wrong, which
+  a shift in photon energy cannot. A factor of 1 gives the profile without it to the bit, as
+  the zero shift does, and the profile is differentiable in it; it must not be negative. The
+  substrate, the TCO, the optical-only layers and the back electrode keep their `k`.
+
+  **Optical-only layers** (jaxdd's). SIMsalabim's stack holds the device's layers alone
+  between the TCO and the back electrode, so a layer that only acts on the light (an oxide
+  under the absorber, a thin oxide before the metal) must be a layer of the device with
+  `layerGen = 0`. The setup may instead name layers of the stack that are not layers of the
+  device: `nkFront` with `L_front` between the TCO and the first layer, `nkBack` with `L_back`
+  between the last layer and the back electrode, each one n,k file and one thickness (m) or
+  several, separated by blanks, in the stack's order:
+
+  ```
+  nkFront = nk_SnO2.txt
+  L_front = 3e-8
+  nkBack = nk_MoOx.txt
+  L_back = 1e-8
+  ```
+
+  The device's grid, its layers and its electrical model do not know of them. Their
+  thicknesses are parameters (`L_front`, `L_back` in the dict, each over its layers, only
+  where the setup has such layers) and differentiable as the layers' are; a thickness of 0 is
+  a layer that is not there. Such a layer gives the device's layers the profile it gives them
+  as a layer of the device that does not generate (the same media and thicknesses in the same
+  order: equal to the last digits, `tests/test_optics_stack.py`). SimSS does not read these
+  keys.
+
+  **The spectrum as a parameter** (jaxdd's). The spectral irradiance on the wavelengths
+  (W m⁻² per m of wavelength, the setup's file interpolated) is `spectrum` in the dict of a
+  device with a computed profile. Devices under different light, one LED or another or a
+  single wavelength of an EQE measurement, then share their structure and stack under `vmap`,
+  each with its own `spectrum` on `structure.optics["lambdas"]`. The profile is linear in it.
+  The setup's own spectrum gives the profile as before, to the bit, traced or not.
+
+  **What each layer absorbs** (jaxdd's, `optics.absorptance`): per wavelength the fractions of
+  the photons falling on the substrate that are reflected (`R`: the substrate's front and the
+  stack behind it), absorbed in each layer of the stack before the back electrode (`A`: the
+  TCO, the front's optical-only layers, the device's layers, the back's; `layers` the device's
+  alone) and that enter the back electrode (`BE`). A layer's fraction is the integral of
+  `α·n·|E|²` over it in closed form, so the spectrum's photon flux `Δλ·AM·λ/(h·c)` times a
+  device layer's fraction, summed over the wavelengths, is the integral of the generation
+  profile over that layer. The three sum to 1 where the substrate does not absorb. With the
+  layer's internal quantum efficiency this is the EQE to compare a measured one with:
+
+  ```python
+  a = optics.absorptance(structure.optics, params["L"], dE=params["dE_nk"],
+                         k_scale=params["k_scale"], front=params.get("L_front"),
+                         back=params.get("L_back"))
+  ```
+
+  In JAX (`xp=jax.numpy`) it is differentiable in the thicknesses, the shifts and the factors.
+
 ### Field-dependent generation (`Calc_Dissociation`, Braun)
 
 In a layer with `fieldDepG = 1` light makes bound pairs at a distance `r` that dissociate with

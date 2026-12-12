@@ -26,6 +26,28 @@ photo-CELIV, OCVD) needs beyond SIMsalabim's model:
   parameters through that voltage. From a state (`initial=`) the reference is the state's
   external voltage. Without a relative step a transient is the same to the bit.
 
+The optical stack of a computed generation profile (`genProfile = calc`), for devices whose
+electrical model has fewer layers than their optics and for a comparison with a measured EQE
+(all jaxdd's; without them every profile is the same to the bit):
+
+- **Optical-only layers**: the setup's `nkFront` with `L_front` (between the TCO and the first
+  layer) and `nkBack` with `L_back` (between the last layer and the back electrode), one n,k
+  file and thickness each or several, are layers of the transfer-matrix stack and not of the
+  device. Their thicknesses are parameters (`L_front`, `L_back` in the dict) and
+  differentiable; a thickness of 0 changes nothing. Such a layer gives the device's layers
+  the profile it gives as a layer with `layerGen = 0`.
+- **The spectrum as a parameter**: `spectrum` in the dict of a device with a computed
+  profile, the spectral irradiance on `structure.optics["lambdas"]`, so that devices under
+  different light (several LEDs, an EQE's wavelengths) share one structure and batch by
+  `vmap`. `optics.generation` takes `spectrum`, `front`, `back` and `k_scale`.
+- **`optics.absorptance`**: per wavelength the fraction of the incident photons reflected,
+  absorbed in each layer of the stack and entering the back electrode; they sum to 1, and
+  a device layer's, weighted with the spectrum's photon flux, is the integral of its
+  generation profile. In NumPy or `jax.numpy`, differentiable.
+- **A factor on `k`**: a layer's `k_scale` (1 by default; `device.OPTICS_PARAMETERS`,
+  `OPTICS_DEFAULTS`) multiplies the `k` of its n,k data; differentiable, and 1 gives the
+  profile without it to the bit.
+
 ## [0.6.1] – 2026-12-05
 
 The solver is 0.6.0's, unchanged: what is new are the scripts and the measurements a

@@ -152,7 +152,7 @@ generate, hold traps or ions, the pre-bias sequence) and its **parameters** (a d
 `device.OPTICS_PARAMETERS` an array over the layers, and `T`, `W_L`, `W_R`, `G_frac`, `V_pre`,
 the generation profile `gen_x`, `gen_G`, and with trap files their levels, `bulk_trap_E`,
 `bulk_trap_N`, `int_trap_E`, `int_trap_N`, layers × levels, and `bulk_trap_Cn`, `bulk_trap_Cp`,
-`int_trap_Cn`, `int_trap_Cp` where a file gives its levels their own capture coefficients); `device_tree` makes the batch's arrays from both, by
+`int_trap_Cn`, `int_trap_Cp` where a file gives its levels their own capture coefficients, and with a computed generation profile its `spectrum` and the optical-only layers' `L_front`, `L_back`); `device_tree` makes the batch's arrays from both, by
 `build_device`'s formulas in `jax.numpy`:
 
 ```python
@@ -475,6 +475,52 @@ dev = build_device(setup)
 
 Reading and building a device is NumPy work on the host, about 1.5 ms on one desktop core. For
 very large sweeps build the next batch's devices in worker processes while the solver runs.
+
+## The optical stack: other light, an EQE
+
+With `genProfile = calc` the profile comes from the stack's n,k data and a spectrum
+([model.md](model.md#recombination-and-generation)). jaxdd's additions to SIMsalabim's stack serve a fit that
+compares with optical measurements: layers that are in the stack and not in the device (in
+the setup `nkFront = nk_SnO2.txt`, `L_front = 3e-8`, likewise `nkBack`, `L_back`; their
+thicknesses `L_front`, `L_back` in the dict), a factor on a layer's `k` (`k_scale`), and the
+spectrum as a parameter, so that one structure serves every light source:
+
+```python
+import functools
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from jaxdd import device_parameters, device_tree, optics, read_setup, solve_batch
+from jaxdd.constants import Q
+
+setup = read_setup("tests/data/pin_calc_light/simulation_setup.txt")
+structure, params = device_parameters(setup)
+lam = structure.optics["lambdas"]            # m: lambda_min to lambda_max in steps of 1 nm
+sun = params["spectrum"]                     # W m⁻² per m of wavelength: the setup's file on lam
+
+led = 2e9 * np.exp(-0.5 * ((lam - 523e-9) / 15e-9) ** 2)    # a green LED
+k = int(np.argmin(np.abs(lam - 600e-9)))
+line = np.where(np.arange(len(lam)) == k, 1e9, 0.0)         # 1 W/m² within 1 nm at 600 nm
+
+stacked = jax.tree_util.tree_map(lambda v: jnp.stack([jnp.asarray(v)] * 3), params)
+stacked["spectrum"] = jnp.asarray(np.stack([sun, led, line]))
+batch = jax.vmap(functools.partial(device_tree, structure))(stacked)
+J, ok, _ = solve_batch(batch, jnp.array([0.0]))             # each light's short-circuit current
+
+photons = optics.LAMBDA_STEP * line * lam / (optics.H_PLANCK * optics.C_LIGHT)   # m⁻² s⁻¹
+eqe = -J[2, 0] / (Q * photons.sum())         # electrons out per photon in, at 600 nm
+
+a = optics.absorptance(structure.optics, params["L"])
+a["layers"][1, k]                            # the absorber's share of those photons: above the EQE
+a["R"][k], a["BE"][k]                        # reflected, and into the back electrode
+```
+
+`absorptance` gives per wavelength what the stack reflects, what each of its layers absorbs
+and what enters the back electrode; they sum to 1. It is differentiable in the thicknesses,
+`dE_nk` and `k_scale` (`xp=jax.numpy`), as the profile is, so a fit can move the n,k data
+towards a measured EQE.
 
 ## A series over temperature
 

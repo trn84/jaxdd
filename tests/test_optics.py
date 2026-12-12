@@ -11,7 +11,13 @@ import numpy as np
 import pytest
 
 from jaxdd.batch import device_tree, solve_batch
-from jaxdd.device import OPTICS_PARAMETERS, build_device, device_arrays, device_parameters
+from jaxdd.device import (
+    OPTICS_DEFAULTS,
+    OPTICS_PARAMETERS,
+    build_device,
+    device_arrays,
+    device_parameters,
+)
 from jaxdd.optics import HC_Q, shifted_indices, shifted_wavelengths
 from jaxdd.simss_input import read_setup
 
@@ -31,11 +37,13 @@ def _leaves(tree) -> list:
 
 
 def test_the_shift_is_a_layer_parameter_of_zero_by_default() -> None:
-    """Every input's dict carries `dE_nk`, 0 on every layer, with computed generation or not."""
+    """Every input's dict carries `dE_nk`, 0 on every layer, and `k_scale`, 1 on every layer,
+    with computed generation or not."""
+    assert tuple(OPTICS_DEFAULTS) == OPTICS_PARAMETERS
     for case in (*CALC, "none_light", "thin_l1_light"):
         _, p = _parts(case)
-        for name in OPTICS_PARAMETERS:
-            assert np.array_equal(p[name], np.zeros(len(p["L"]))), (case, name)
+        for name, value in OPTICS_DEFAULTS.items():
+            assert np.array_equal(p[name], np.full(len(p["L"]), value)), (case, name)
 
 
 def test_a_zero_shift_gives_the_wavelengths_and_the_stored_indices_to_the_bit() -> None:

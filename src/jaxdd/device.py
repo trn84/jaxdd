@@ -485,10 +485,12 @@ ION_SITE_PARAMETERS = ("N_max_anion", "N_max_cation")
 #: none, where a layer file does not name them.
 AUGER_PARAMETERS = ("C_n_Auger", "C_p_Auger")
 
-#: jaxdd's own per-layer parameter, not SIMsalabim's: a shift of the layer's n,k data in photon
-#: energy (eV), positive towards higher energy, a wider gap (`optics.shifted_indices`); used with
-#: `genProfile = calc` only, 0, the data as they are, where a layer file does not name it.
-OPTICS_PARAMETERS = ("dE_nk",)
+#: jaxdd's own per-layer parameters, not SIMsalabim's: a shift of the layer's n,k data in photon
+#: energy (eV), positive towards higher energy, a wider gap, and a factor on its `k`
+#: (`optics.shifted_indices`); used with `genProfile = calc` only.
+OPTICS_PARAMETERS = ("dE_nk", "k_scale")
+#: Their values where a layer's file does not name them: no shift, `k` as the data have it.
+OPTICS_DEFAULTS = {"dE_nk": 0.0, "k_scale": 1.0}
 
 
 def _named(layer: Layer, name: str) -> bool:
@@ -617,7 +619,11 @@ def device_parameters(
     `W_R`, `G_frac`, `V_pre`, the generation profile's file (`gen_x`, `gen_G`) and the external
     circuit's `R_series` and `R_shunt` (Ω m², `R_shunt` ≤ 0 none). Trap files add their levels,
     layers × levels: `bulk_trap_E`, `bulk_trap_N` (eV, m⁻³) and `int_trap_E`, `int_trap_N`
-    (m⁻²), used on the layers whose file names them; the surface recombination velocities
+    (m⁻²), used on the layers whose file names them; a computed generation (`genProfile =
+    calc`) adds jaxdd's `spectrum` (the spectral irradiance on the structure's wavelengths,
+    `structure.optics["lambdas"]`, the setup's file interpolated) and, where the setup has
+    optical-only layers (`nkFront`, `nkBack`), their thicknesses `L_front`, `L_back` (m, each
+    over its layers); the surface recombination velocities
     `S_n_L`, `S_p_L`, `S_n_R`, `S_p_R` (m/s, negative infinite), acting as `surface` says
     (`SURFACE_MODELS`); `langevin` which mobilities the Langevin rate takes
     (`LANGEVIN_MOBILITIES`); `braun` how the field-dependent generation's dissociation
@@ -803,12 +809,20 @@ def device_parameters(
         if not np.all(params[name] >= 0):
             raise ValueError(f"{name} must be zero or positive, got {params[name]}")
     for name in OPTICS_PARAMETERS:
-        params[name] = np.array([float(ly.raw.get(name, "0")) for ly in layers])
+        params[name] = np.array([float(ly.raw.get(name, OPTICS_DEFAULTS[name])) for ly in layers])
+    if not np.all(params["k_scale"] >= 0):
+        raise ValueError(f"k_scale must be zero or positive, got {params['k_scale']}")
     if mode == "calc":  # λ' finite and positive on every wavelength (`optics.shifted_wavelengths`)
         top = HC_Q / structure.optics["lambdas"][-1]
         if not np.all(params["dE_nk"] < top):
             raise ValueError(f"dE_nk must be below the photon energy of lambda_max, {top:.4g} eV, "
                              f"got {params['dE_nk']}")  # fmt: skip
+        # jaxdd's: the spectrum on the wavelengths, and the optical-only layers' thicknesses
+        # where the setup has such layers (`optics.optical_data`).
+        extra["spectrum"] = structure.optics["AM"].copy()
+        for name in ("L_front", "L_back"):
+            if len(structure.optics[name]):
+                extra[name] = structure.optics[name].copy()
     structure = dataclasses.replace(structure, ion_sites=bool(any(
         np.isfinite(params[name]).any() for name in ION_SITE_PARAMETERS)), auger=bool(any(
         (params[name] > 0).any() for name in AUGER_PARAMETERS)))  # fmt: skip
@@ -986,7 +1000,9 @@ def device_arrays(structure: Structure, p: dict, xp=np) -> Device:
 
     if st.gen_mode == "calc":
         G = optics_generation(st.optics, x, lid, [p["L"][k] for k in range(len(st.layer_gen))],
-                              st.layer_gen, xp, p.get("dE_nk"))  # fmt: skip
+                              st.layer_gen, xp, p.get("dE_nk"), front=p.get("L_front"),
+                              back=p.get("L_back"), spectrum=p.get("spectrum"),
+                              k_scale=p.get("k_scale"))  # fmt: skip
     elif st.gen_mode == "none":
         G = p["G_ehp"][lid]  # SIMsalabim's: each layer's own, whatever its `layerGen`
     else:

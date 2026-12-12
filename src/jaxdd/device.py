@@ -514,7 +514,8 @@ def _trap_levels(text: str, what: str):
     With `E Ntrap C_n C_p` in the header (jaxdd's) each level's capture coefficients follow
     (m³/s), and with `type` as the header's last column (jaxdd's, with or without the
     coefficients) each level's type, -1, 0 or 1: `(E, N, C, types)`, `C` levels × 2 or None,
-    `types` integers or None."""
+    `types` integers or None. A header that names one of jaxdd's columns elsewhere (`type`
+    before the coefficients, one coefficient alone) is refused: its column would be skipped."""
     header = text.lstrip().splitlines()[0].split() if text.strip() else []
     table = np.atleast_2d(np.loadtxt(io.StringIO(text), skiprows=1))
     if table.size == 0:
@@ -538,6 +539,13 @@ def _trap_levels(text: str, what: str):
             raise ValueError(f"{what}: a level's type must be -1 (acceptor), 0 (neutral) or 1 "
                              f"(donor), got {table[:, at].tolist()}")  # fmt: skip
         types = table[:, at].astype(int)
+        at += 1
+    known = {c.lower() for c in (*TRAP_FILE_CAPTURE, TRAP_FILE_TYPE)}
+    stray = [h for h in header[at:] if h.lower() in known]
+    if stray:
+        raise ValueError(f"{what}: the header '{' '.join(header)}' has {', '.join(stray)} out of "
+                         "place; the columns are E Ntrap, then C_n C_p if given, then type if "
+                         "given")  # fmt: skip
     return E, N, C, types
 
 

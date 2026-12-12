@@ -283,6 +283,9 @@ def test_the_impedance_with_the_layers_type_per_level_is_the_same() -> None:
     ("E Ntrap type\n4.8 2e21 2\n", "-1 .acceptor., 0 .neutral. or 1 .donor."),
     ("E Ntrap type\n4.8 2e21 0.5\n", "-1 .acceptor., 0 .neutral. or 1 .donor."),
     ("E Ntrap C_n C_p type\n4.8 2e21 1e-14 1e-14\n", "do not give it"),
+    ("E Ntrap type C_n C_p\n4.8 2e21 1 1e-14 1e-14\n", "has C_n, C_p out of place"),
+    ("E Ntrap C_n type C_p\n4.8 2e21 1e-14 1 1e-14\n", "has C_n, type, C_p out of place"),
+    ("E Ntrap type type\n4.8 2e21 1 1\n", "has type out of place"),
 ])  # fmt: skip
 def test_a_trap_files_types_are_checked(text, what) -> None:
     with pytest.raises(ValueError, match=what):

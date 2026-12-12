@@ -270,7 +270,9 @@ E      Ntrap    C_n    C_p    type
 
 Each level then carries its own `(c − f)·N_t`, or none. A layer whose file has no such column
 keeps its `bulkTrapType` for every level, and its device is the same to the bit; `intTrapFile`
-takes the column likewise, in place of `intTrapType`. SimSS cannot read a file with it. The type
+takes the column likewise, in place of `intTrapType`. A header with `type` before the
+coefficients, or with one of jaxdd's columns anywhere but in this order, is refused. SimSS
+cannot read a file with the column. The type
 is part of the device's structure (`Structure.bulk_trap_types`, `int_trap_types`, layers ×
 levels), not a parameter: it decides whether the device carries the charge at all. There is no
 reference for levels of mixed types in SIMsalabim; they are tested against the layer's type

@@ -116,6 +116,8 @@ def test_in_time_the_layers_coefficients_per_level_are_the_same() -> None:
 @pytest.mark.parametrize(("text", "what"), [
     ("E Ntrap C_n C_p\n4.8 2e21\n", "do not give them"),
     ("E Ntrap C_n C_p\n4.8 2e21 1e-14 -1\n", "negative"),
+    ("E Ntrap C_p C_n\n4.8 2e21 1e-14 1e-14\n", "has C_p, C_n out of place"),
+    ("E Ntrap C_n\n4.8 2e21 1e-14\n", "has C_n out of place"),
 ])  # fmt: skip
 def test_a_trap_files_coefficients_are_checked(text, what) -> None:
     with pytest.raises(ValueError, match=what):

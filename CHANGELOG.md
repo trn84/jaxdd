@@ -18,7 +18,9 @@ photo-CELIV, OCVD) needs beyond SIMsalabim's model:
   neutral deep level in one layer. In the steady state, in time, in the impedance and in
   batches with devices that have none; the type is the structure's (`Structure.bulk_trap_types`,
   `int_trap_types`). A file without the column gives the device as before, to the bit; SimSS
-  cannot read one with it.
+  cannot read one with it. A header that names `C_n`, `C_p` or `type` out of this order
+  (`E Ntrap type C_n C_p`, one coefficient alone) is refused by name; before, such a column
+  was skipped without a word.
 - **A voltage relative to the open circuit's** (jaxdd's): a step with `TVG.relative` set (in
   a `tVGFile` `oc-0.5`, `oc+0`) takes its voltage from the external voltage of the last
   open-circuit step kept before it, so that a ramp starts from the voltage the device has

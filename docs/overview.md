@@ -136,9 +136,12 @@ None of these is planned work. Each says how much speed it needs.
    learning, simulating where the surrogate is still wrong in spaces too large for a grid; it
    steers towards the hard devices, which the lockstep makes slow. Training must mask by the
    `converged` flag. For a fixed dataset: 10 M curves in about 50 min on one A100.
-2. **Parameters from measurements, with uncertainty.** MCMC needs 10⁵–10⁶ simulations per cell,
-   0.5–5 min on one A100. Ensemble samplers and sequential Monte Carlo map onto the batch;
-   gradient-based samplers and optimisers use the curves' gradients ([solver.md](solver.md)).
+2. **Parameters from measurements, with uncertainty.** MCMC needs 10⁵–10⁶ simulations per cell.
+   At the full rate of a batch of 16 384 that is 0.5–5 min on one A100, but a sampler's batches are
+   smaller and its steps follow each other: a chain of 128 walkers and 3000 steps on five curves
+   each took 75–77 min on an A100-SXM4-40GB ([validation.md](validation.md)). Ensemble samplers
+   and sequential Monte Carlo map onto the batch; gradient-based samplers and optimisers use the
+   curves' gradients ([solver.md](solver.md)).
 3. **Sensitivity analysis and uncertainty propagation.** Sobol indices by Saltelli sampling
    (N·(d+2) simulations: 1.8·10⁵ for N = 10⁴, d = 16, about a minute) and Monte Carlo over process
    spread are independent devices, which is exactly what the batch does.

@@ -17,6 +17,9 @@ The solver is 0.7.0's, unchanged: every input of `tests/data` gives the same dev
   the setup or a layer file that neither SIMsalabim 5.36 nor jaxdd has (`unknown_parameters`): a
   misspelt name, one of another version of SIMsalabim, one in the wrong file. Before, they were
   ignored without a word. The device is the one without them.
+- **`validation/sensitivity.py`**: a global sensitivity analysis (Sobol indices) of the loss by
+  mobile ions, in three stages from a test on a CPU to 28 million curves on an A100. The script
+  and its tests; the study has not been run.
 
 ### Changed
 

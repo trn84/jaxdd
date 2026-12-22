@@ -505,13 +505,17 @@ def run(config: dict, out: Path, gpu: bool, procs: int, batch: int, between: int
 
 
 def machine(gpu: bool) -> dict:
+    import tomllib
     from importlib.metadata import version
 
     from run import _cpu_model, _jaxdd_commit, _memory_gb
 
+    # The checkout's version: an editable install keeps the one it was installed with.
+    source = tomllib.loads((ROOT / "pyproject.toml").read_text())
     report = {
         "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"), "commit": _jaxdd_commit(),
-        "versions": {p: version(p) for p in ("jaxdd", "jax", "numpy", "scipy")}
+        "versions": {"jaxdd": source["project"]["version"]}
+        | {p: version(p) for p in ("jax", "numpy", "scipy")}
         | {"python": platform.python_version()},
         "cpu": _cpu_model(), "logical_cores": os.cpu_count(), "memory_gb": _memory_gb(),
     }  # fmt: skip

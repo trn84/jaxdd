@@ -585,18 +585,19 @@ def check(config: dict, n: int, out: Path) -> dict:
     return report
 
 
-def compare_simss(n: int, procs: int, docker: str, tight: int, out: Path) -> dict:
+def compare_simss(n: int, procs: int, docker: str, tight: int, out: Path, limit: int) -> dict:
     """`n` random devices of the study at random ion densities, frozen and free, through SimSS and
-    jaxdd on SIMsalabim's grid with SimSS's Bernoulli series, as `tiers_simss.py` compares."""
+    jaxdd on SIMsalabim's grid with SimSS's Bernoulli series, as `tiers_simss.py` compares. A
+    SimSS run is ended after `limit` seconds and has no curve then."""
     from dataclasses import replace
 
     import tiers_simss as ts
 
-    ts.V = V  # the study's voltages in its functions
+    ts.V, ts.RUN_TIMEOUT = V, limit  # the study's voltages in its functions
     rng = np.random.default_rng(SEED + 2)
     x = _random_devices(n, SEED + 2)
     density = 10 ** rng.uniform(21, np.log10(4e24), n)
-    report: dict = machine(False) | {"devices": n, "procs": procs}
+    report: dict = machine(False) | {"devices": n, "procs": procs, "run_limit_s": limit}
     arrays: dict = {"V": V, "x": x, "density": density}
     for kind in ("frozen", "free"):
         setups = [setup_of(row, {"kind": kind, "density": c, "suns": 1.0})
@@ -610,7 +611,13 @@ def compare_simss(n: int, procs: int, docker: str, tight: int, out: Path) -> dic
         t_simss = targets(V, simss["J"], np.isfinite(simss["J"]), ours["J_gen"])[0]
         report[kind] = {
             "simss_version": simss["version"], "simss_seconds": simss["seconds"],
-            "simss_curves_per_s": n / simss["seconds"], "simss_failed_runs": len(simss["failed"]),
+            # The last runs keep only some of the processes busy: the wall time of so few devices
+            # overstates a long study's, the runs' own seconds spread over the processes do not.
+            # Runs ended at the limit count with it, so the rate is an upper bound.
+            "simss_curves_per_s_wall": n / simss["seconds"],
+            "simss_curves_per_s_processes": procs * n / float(np.nansum(simss["run_seconds"])),
+            "simss_run_seconds": spread(simss["run_seconds"]),
+            "simss_failed_runs": len(simss["failed"]),
             "simss_timed_out_runs": len(simss["timed_out"]),
             "simss_skipped_voltages": int(np.isnan(simss["J"]).sum()),
             "simss_pre_bias_not_converged": int(simss["pre_bias"].sum()),
@@ -620,7 +627,9 @@ def compare_simss(n: int, procs: int, docker: str, tight: int, out: Path) -> dic
         }  # fmt: skip
         arrays |= {f"J_simss_{kind}": simss["J"], f"J_jaxdd_{kind}": ours["J"],
                    f"ok_jaxdd_{kind}": ours["ok"], f"gap_{kind}": gap, "J_gen": ours["J_gen"],
-                   f"simss_pre_bias_{kind}": simss["pre_bias"]}  # fmt: skip
+                   f"simss_pre_bias_{kind}": simss["pre_bias"],
+                   f"simss_run_seconds_{kind}": simss["run_seconds"]}  # fmt: skip
+        _save_simss(out, report, arrays)
         far = np.flatnonzero(np.nan_to_num(gap, nan=0.0) > ts.TOL)
         far = far[np.argsort(-gap[far])][:tight]
         if far.size:
@@ -635,11 +644,15 @@ def compare_simss(n: int, procs: int, docker: str, tight: int, out: Path) -> dic
                 "of_these_pre_bias_not_converged": int((still & again["pre_bias"]).sum()),
             }  # fmt: skip
             arrays |= {f"tight_devices_{kind}": far, f"gap_tight_{kind}": closer}
+            _save_simss(out, report, arrays)
+    print(json.dumps(report, indent=1))
+    return report
+
+
+def _save_simss(out: Path, report: dict, arrays: dict) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "simss.json").write_text(json.dumps(report, indent=1) + "\n")
     np.savez_compressed(out / "simss.npz", **arrays)
-    print(json.dumps(report, indent=1))
-    return report
 
 
 # ------------------------------------------------------------------------------- the analysis
@@ -813,6 +826,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--devices", type=int, default=256, help="of check and simss")
     parser.add_argument("--docker", help="image with both SimSS binaries, for simss")
     parser.add_argument("--tight", type=int, default=64, help="simss: devices rerun at 1e-9")
+    parser.add_argument("--limit", type=int, default=600, help="simss: seconds a run may take")
     parser.add_argument("--resamples", type=int, default=1000, help="bootstrap, of analyse")
     args = parser.parse_args(argv)
     if args.command != "plan" and args.out is None:
@@ -837,7 +851,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out.mkdir(parents=True, exist_ok=True)
         check(config, args.devices, args.out)
     elif args.command == "simss":
-        compare_simss(args.devices, args.procs, args.docker, args.tight, args.out)
+        compare_simss(args.devices, args.procs, args.docker, args.tight, args.out, args.limit)
     else:
         analyse(args.out, args.resamples)
     return 0

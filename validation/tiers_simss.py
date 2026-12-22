@@ -67,14 +67,15 @@ RUN_TIMEOUT = 1800
 
 def run_simss(setups: list, procs: int, docker: str) -> dict:
     """Every setup through SimSS, `procs` at once: the wall time, each run's curve on `V` (nan
-    where SimSS has no row), its `errJ`, and what its log says."""
+    where SimSS has no row), its `errJ`, its own seconds, and what its log says."""
     work = Path(tempfile.mkdtemp(prefix="jaxdd_tiers_"))
     try:
         for k, setup in enumerate(setups):
             write_simss_inputs(setup, work / f"r{k:05d}")
             (work / f"r{k:05d}" / "bin").write_text(_binary(setup, "simss", "simss_fixed_ions"))
         one_run = (
-            f"cd {{}} && timeout {RUN_TIMEOUT} $(cat bin) simulation_setup.txt > log.out 2>&1; "
+            f"cd {{}} && touch started && timeout {RUN_TIMEOUT} $(cat bin) simulation_setup.txt "
+            "> log.out 2>&1; "
             "echo $? > rc"
         )
         script = f"ls -d /work/r* | xargs -P {procs} -I{{}} sh -c '{one_run}'"
@@ -88,6 +89,7 @@ def run_simss(setups: list, procs: int, docker: str) -> dict:
         n = len(setups)
         J, err = np.full((n, V.size), np.nan), np.full((n, V.size), np.nan)
         failed, timed_out, no_convergence, pre_bias = [], [], np.zeros(n, int), np.zeros(n, bool)
+        run_seconds = np.full(n, np.nan)
         version = None
         for k in range(n):
             directory = work / f"r{k:05d}"
@@ -97,14 +99,19 @@ def run_simss(setups: list, procs: int, docker: str) -> dict:
             code = (directory / "rc").read_text().strip() if (directory / "rc").exists() else ""
             if code == "124":
                 timed_out.append(k)
+            if code:
+                ended, began = (os.stat(directory / f).st_mtime for f in ("rc", "started"))
+                run_seconds[k] = ended - began
             solves = re.findall(r"^(At|No convergence for) Vint=", log, flags=re.M)
             no_convergence[k] = sum(s != "At" for s in solves)
             # with a pre-bias that is SimSS's first solve, reported before the scan's voltages
             pre_bias[k] = bool(setups[k].i("preCond")) and bool(solves) and solves[0] != "At"
-            if not (directory / "JV.dat").exists():
+            curve = directory / "JV.dat"
+            rows = curve.read_text().split("\n")[:-1] if curve.exists() else []
+            if len(rows) < 2:  # no whole row below the header: a run ended at the limit, or failed
                 failed.append(k)
                 continue
-            data = np.atleast_1d(np.genfromtxt(directory / "JV.dat", names=True))
+            data = np.atleast_1d(np.genfromtxt(rows, names=True))
             if data.size == 0 or data.dtype.names is None:
                 failed.append(k)
                 continue
@@ -114,7 +121,8 @@ def run_simss(setups: list, procs: int, docker: str) -> dict:
             err[k, where[keep]] = data["errJ"][keep]
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    return {"seconds": seconds, "J": J, "errJ": err, "failed": failed, "timed_out": timed_out,
+    return {"seconds": seconds, "run_seconds": run_seconds, "J": J, "errJ": err,
+            "failed": failed, "timed_out": timed_out,
             "no_convergence": no_convergence, "pre_bias": pre_bias, "version": version}  # fmt: skip
 
 

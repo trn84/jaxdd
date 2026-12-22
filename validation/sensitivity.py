@@ -263,6 +263,17 @@ def vmap_batch(x: np.ndarray, case: dict) -> dict:
 
 
 # -------------------------------------------------------------------------------- the targets
+def generation_current(batch: dict) -> np.ndarray:
+    """Each device's generation current at one sun (A/m²), over the control volumes in which the
+    solver generates carriers. The batch's own `J_scale`, a scale for the stopping criteria, sums
+    the profile from the left of each interval: 0.5 % to 0.9 % more at 400 points."""
+    from jaxdd.device import Q
+
+    hm, hp = np.asarray(batch["s"]["hm"]), np.asarray(batch["s"]["hp"])
+    G = np.asarray(batch["G"])[:, 1:-1]
+    return Q * np.asarray(batch["L"]) * (0.5 * (hm + hp) * G).sum(axis=1)
+
+
 #: The curves are interpolated in `ln(J/J_gen + SHIFT)`: close to a straight line where the diode
 #: current rises, and finite at short circuit, where `J/J_gen ≥ −1`.
 SHIFT = 1.02
@@ -322,7 +333,8 @@ def config_of(stage: int, n: int | None = None, chunk: int = 0) -> dict:
         "stage": stage, "seed": SEED, "chunk": chunk, "voltages": [float(v) for v in V],
         "parameters": [list(p) for p in PARAMETERS], "capture_bulk": CAPTURE,
         "work_function_offset": WORK_FUNCTION_OFFSET, "reference_nm": list(REFERENCE_NM),
-        "base": CASE.name, "sample_sha256": hashlib.sha256(np.stack([A, B]).tobytes()).hexdigest(),
+        "base": CASE.name, "J_gen": "control volumes",
+        "sample_sha256": hashlib.sha256(np.stack([A, B]).tobytes()).hexdigest(),
     }  # fmt: skip
 
 
@@ -363,7 +375,7 @@ def solve_chunk(config: dict, sample, case: dict, k: int, out: Path, batch: int,
         part = np.concatenate([part, np.repeat(part[-1:], batch - m, axis=0)])  # one shape
         t0 = time.perf_counter()
         devices = (vmap_batch if vmap else host_batch)(part, case)
-        light = np.asarray(devices["J_scale"])  # waits for the build
+        light = generation_current(devices)  # waits for the build
         t1 = time.perf_counter()
         result = [np.asarray(r)[:m] for r in solve_batch(devices, V, between=between)]
         build, solve = build + t1 - t0, solve + time.perf_counter() - t1
@@ -556,7 +568,7 @@ def check(config: dict, n: int, out: Path) -> dict:
 
         def solved(batch, voltages, case=case):
             J, ok, _ = (np.asarray(a) for a in solve_batch(batch, voltages))
-            return targets(voltages, J, ok, np.asarray(batch["J_scale"]) * case["suns"])
+            return targets(voltages, J, ok, generation_current(batch) * case["suns"])
 
         base, good, has = solved(host_batch(x, case), V)
         others = {

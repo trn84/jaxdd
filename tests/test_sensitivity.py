@@ -88,6 +88,19 @@ def test_the_targets_of_a_diode() -> None:
     assert good.all() and not has.any() and np.isnan(values).all()
 
 
+def test_the_generation_current_does_not_depend_on_the_grid() -> None:
+    """At 400 points it is that of 3200 points within 5e-5, and no device collects more."""
+    from jaxdd.batch import solve_batch
+
+    x = sa.physical(np.random.default_rng(4).random((4, sa.D)))
+    batch = sa.host_batch(x, _case("none"))
+    J_gen = sa.generation_current(batch)
+    fine = sa.generation_current(sa.host_batch(x, _case("none"), 3200))
+    assert np.allclose(J_gen, fine, rtol=5e-5, atol=0)
+    J, ok, _ = solve_batch(batch, sa.V[:2])
+    assert np.asarray(ok).all() and (-np.asarray(J)[:, 0] <= J_gen * (1 + 1e-9)).all()
+
+
 @pytest.mark.parametrize("kind", ["none", "frozen", "free"])
 def test_the_devices_built_under_vmap_are_build_devices(kind: str) -> None:
     """At the thicknesses that set the points per layer, both builders give the same arrays, the

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import io
 import os
+import re
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +36,7 @@ __all__ = [
     "read_tvg",
     "setup_from_texts",
     "simss_voltages",
+    "unknown_parameters",
 ]
 
 
@@ -336,8 +339,48 @@ def ion_region_problems(setup: Setup) -> list[str]:
     return problems
 
 
+#: The names of SIMsalabim 5.36's `simulation_setup.txt`, SimSS's and ZimT's, those among them
+#: that jaxdd does not read (the iteration's settings, output files), and in the last line
+#: jaxdd's own; beside them the layer files, `l1`, `l2`, …
+SETUP_NAMES = frozenset({
+    "autoTidy", "convVar", "couplePC", "currDiffInt", "expJV", "failureMode", "fitMode",
+    "fitThreshold", "fixIons", "genProfile", "G_frac", "grad", "ignoreNegDens", "JVFile",
+    "lambda_max", "lambda_min", "L_BE", "leftElec", "limitDigits", "logFile", "L_TCO",
+    "maxAcc", "maxDelV", "maxItPois", "maxItSS", "maxItTrans", "minAcc", "NJV", "nkBE",
+    "nkSubstrate", "nkTCO", "NP", "outputRatio", "pauseAtEnd", "preCond", "R_series",
+    "R_shunt", "scParsFile", "S_n_L", "S_n_R", "specialOutput", "spectrum", "S_p_L", "S_p_R",
+    "T", "timeout", "tJFile", "tolCurr", "tolDens", "tolPois", "tolVint", "tVGFile",
+    "untilVoc", "useExpData", "Vacc", "varFile", "Vdist", "Vmax", "Vmin", "Vpre", "Vscan",
+    "Vstep", "W_L", "W_R",
+    "genProfile2", "L_back", "L_front", "nkBack", "nkFront", "spectrum2",
+})  # fmt: skip
+
+#: The names of a layer file, SIMsalabim 5.36's and in the last line jaxdd's own.
+LAYER_NAMES = frozenset({
+    "a", "bulkTrapFile", "bulkTrapType", "C_n_bulk", "C_n_int", "C_p_bulk", "C_p_int", "E_c",
+    "eps_r", "E_t_bulk", "E_t_int", "E_v", "fieldDepG", "gamma_n", "gamma_p", "G_ehp",
+    "intTrapFile", "intTrapType", "ionsMayEnter", "k_direct", "k_f", "L", "layerGen",
+    "mobnDep", "mobpDep", "mu_anion", "mu_cation", "mu_n", "mu_p", "N_A", "N_anion", "N_c",
+    "N_cation", "N_D", "nkLayer", "N_t_bulk", "N_t_int", "nu_int_n", "nu_int_p", "P0",
+    "preLangevin", "thermLengDist", "useLangevin",
+    "C_n_Auger", "C_p_Auger", "dE_nk", "k_scale", "N_max_anion", "N_max_cation",
+})  # fmt: skip
+
+
+def unknown_parameters(setup: Setup) -> list[str]:
+    """The parameters of the input that neither SIMsalabim 5.36 nor jaxdd has, each with its
+    file: a misspelt name, one of another version of SIMsalabim, or one in the wrong file."""
+    unknown = [f"{name} (setup)" for name in setup.raw
+               if name not in SETUP_NAMES and not re.fullmatch(r"l[1-9]\d*", name)]  # fmt: skip
+    for k, layer in enumerate(setup.layers, start=1):
+        unknown += [f"{name} (layer {k})" for name in layer.raw if name not in LAYER_NAMES]
+    return unknown
+
+
 def check_supported(setup: Setup) -> None:
-    """Raise `NotImplementedError` naming every parameter outside what jaxdd solves.
+    """Raise `NotImplementedError` naming every parameter outside what jaxdd solves, and warn
+    (`UserWarning`) of parameters that neither SIMsalabim nor jaxdd knows (`unknown_parameters`),
+    which have no effect. `build_device` and `device_parameters` call it.
 
     jaxdd solves SimSS 5.36's steady state with all of its modules (docs/overview.md, "Scope"):
     traps in the bulk and at interfaces, neutral or charged, one level or several from a trap
@@ -351,6 +394,8 @@ def check_supported(setup: Setup) -> None:
     refuses itself and two of SimSS's ionic regions it would solve against what the input says
     (`ion_region_problems`, docs/differences.md §10); anything else is refused by name, never
     approximated."""
+    if unknown := unknown_parameters(setup):
+        warnings.warn("unknown parameters, without effect: " + ", ".join(unknown), stacklevel=2)
     problems = []
     if float(setup.raw.get("currDiffInt", 2)) not in (1.0, 2.0):
         problems.append(f"currDiffInt = {setup.raw['currDiffInt']} (SimSS has 1 and 2)")

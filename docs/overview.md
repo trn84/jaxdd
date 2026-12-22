@@ -82,9 +82,11 @@ transients, each part validated against SimSS or ZimT on its own devices
 | Transients | ZimT's time steps for electrons, holes, traps (bulk and interface, neutral or charged, one level or several) and mobile ions (in regions of one layer or several, 5×5 blocks), the voltage given, at the open circuit (`Vext = oc`) or behind a series resistance, or (jaxdd's) relative to the last open-circuit step's (`oc-0.5`: a ramp from the voltage the device has reached), the internal voltage then an unknown of each step's Newton solve (`jaxdd.transient.solve_transient`, implicit Euler, the traps' occupations solved exactly over each step, the displacement current, either form of the current, batched with steps of their own per device); ZimT's automatic stop (`Track`) and `failureMode`; every column of its `tJFile` (`tj_columns`, `specialOutput = spv` too); each step's profiles (`profiles=True`, the ions and the traps' occupations too) in place of its `varFile`; jaxdd's: a transient that goes on from a step's state (`initial=`, `TransientResult.final`, `.state(k)`, [model.md](model.md#going-on-from-a-state-jaxdds)); differentiable in the parameters, in the steps' times, voltages and light, and through a state a transient goes on from, step by step in forward mode |
 | Impedance | jaxdd's: in the frequency domain at a steady state, one linear solve per frequency (`solve_impedance`), with mobile ions, bulk and interface traps, a series resistance and a shunt ([model.md](model.md#impedance-jaxdds-solve_impedance)) |
 
-Everything else is **refused by name**, never approximated: `check_supported` raises
-`NotImplementedError` listing each parameter outside this scope (two of SimSS's ionic regions it
-solves against the input, [differences.md](differences.md) §10). What may come is in
+Everything else is **refused by name**, never approximated: `check_supported`, which
+`build_device` calls, raises `NotImplementedError` listing each parameter outside this scope
+(`currDiffInt` other than 1 or 2, `R_series` < 0, `R_shunt` = 0, and two of SimSS's ionic regions
+it solves against the input, [differences.md](differences.md) §10). A parameter name that neither
+SIMsalabim 5.36 nor jaxdd has gives a warning that names it and has no effect. What may come is in
 [PLAN.md](../PLAN.md).
 
 ## Where jaxdd follows SIMsalabim, and where it does not

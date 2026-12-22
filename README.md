@@ -59,7 +59,6 @@ import numpy as np
 import jaxdd
 
 setup = jaxdd.read_setup("tests/data/thin_l1_light/simulation_setup.txt")   # SIMsalabim's files
-jaxdd.check_supported(setup)            # NotImplementedError naming anything jaxdd does not solve
 V = np.linspace(-0.2, 1.3, 61)
 
 res = jaxdd.solve_jv(jaxdd.build_device(setup), V)       # one device: res.J, res.converged
@@ -70,7 +69,8 @@ devices = [jaxdd.build_device(jaxdd.read_setup(f"tests/data/{c}/simulation_setup
 J, converged, iterations = jaxdd.solve_batch(jaxdd.prepare(devices), V)   # devices × voltages
 ```
 
-The [tutorial](docs/tutorial.md) goes through it: the options, gradients and fits, transients,
+`build_device` raises `NotImplementedError` naming anything jaxdd does not solve, and warns of
+parameter names it does not know. The [tutorial](docs/tutorial.md) goes through it: the options, gradients and fits, transients,
 building devices in code, comparing with SimSS.
 
 ## Speed

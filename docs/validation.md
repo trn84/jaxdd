@@ -859,7 +859,8 @@ runner over an hour. The main ones:
 | `test_bernoulli_*` | finite value and derivative at 0, `B(−x) = B(x) + x`, SimSS's series within its own error |
 | `test_grid_spacing_*` | SIMsalabim's grid, including its interface quirk |
 | `test_grid_split_*` | each layer's share of the points where it is a whole number: exact, and as SimSS's 10-byte reals give it ([differences.md](differences.md) §5) |
-| `test_unsupported_input_is_refused_by_name` | `check_supported` |
+| `test_unsupported_input_is_refused_by_name`, `test_building_a_device_refuses_what_check_supported_refuses` | `check_supported`, alone and in `build_device` and `device_parameters` |
+| `test_an_unknown_parameter_is_warned_of_by_name`, `test_the_committed_inputs_have_no_unknown_parameter` | a name neither SIMsalabim nor jaxdd has, or in the wrong file: a warning, the device unchanged to the bit; none on the committed inputs |
 | `test_the_differential_current_reproduces_simss` | `currDiffInt = 1` (`tests/data/diff_iface_light`) to 1e-9 of SimSS's scale, single and in a batch with the integral form |
 | `test_ions_held_from_the_start_reproduce_simss` | `fixIons` without `preCond` against the patched SimSS, to 1e-9 of its scale |
 | `test_ions_in_a_region_across_layers_reproduce_simss` | an ionic region of two layers, free and frozen, against SimSS |

@@ -32,10 +32,9 @@ four such devices under `tests/data/`.
 ```python
 import numpy as np
 
-from jaxdd import build_device, check_supported, read_setup, solve_jv
+from jaxdd import build_device, read_setup, solve_jv
 
 setup = read_setup("tests/data/thin_l1_light/simulation_setup.txt")
-check_supported(setup)              # NotImplementedError naming anything outside the scope
 dev = build_device(setup)           # the graded grid and every static array (NumPy)
 
 V = np.round(np.arange(-0.2, 1.3 + 1e-9, 0.025), 6)   # or simss_voltages(setup), SimSS's own
@@ -46,6 +45,8 @@ res.iterations   # Newton steps per voltage
 ```
 
 `read_setup` finds the layer files and the generation profile relative to the setup file.
+`build_device` checks the input (`check_supported`): it raises `NotImplementedError` naming
+anything outside the scope, and warns of parameter names that neither SIMsalabim nor jaxdd has.
 `simss_voltages(setup)` gives the voltages SimSS would run, in its order (`Vmin` to `Vmax` by
 `Vstep` or logarithmically towards `Vacc`, up or down, or `expJV`'s with `useExpData`).
 `solve_jv` solves them in the order given, each from the solution at the one before. The

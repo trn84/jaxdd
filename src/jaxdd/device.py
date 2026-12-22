@@ -26,7 +26,7 @@ from jaxdd import statistics as carrier_statistics
 from jaxdd.constants import EPS_0, K_B, Q
 from jaxdd.optics import HC_Q, optical_data, spectrum_on
 from jaxdd.optics import generation as optics_generation
-from jaxdd.simss_input import Layer, Setup, ion_region_problems, ion_regions
+from jaxdd.simss_input import Layer, Setup, check_supported, ion_regions
 
 __all__ = [
     "GRIDS",
@@ -627,7 +627,7 @@ def device_parameters(
     grid: str = "graded",
     statistics: str = "boltzmann",
 ) -> tuple[Structure, dict]:
-    """A SIMsalabim input (`check_supported` first) as its `Structure` and its
+    """A SIMsalabim input (checked by `check_supported`) as its `Structure` and its
     parameters: a dict of `LAYER_PARAMETERS`, `ION_SITE_PARAMETERS`, `AUGER_PARAMETERS` and
     `OPTICS_PARAMETERS`, each an array over the layers, and `T`, `W_L`,
     `W_R`, `G_frac`, `V_pre`, the generation profile's file (`gen_x`, `gen_G`) and the external
@@ -646,6 +646,7 @@ def device_parameters(
     as in `build_device`. Changing a parameter keeps the structure: a trap density set on a
     layer without traps, or an ion density outside an ionic region, does nothing; the points
     per layer stay those of the input's thicknesses."""
+    check_supported(setup)
     layers = setup.layers
     if surface not in SURFACE_MODELS:
         raise ValueError(f"surface {surface!r}: one of {SURFACE_MODELS}")
@@ -676,9 +677,6 @@ def device_parameters(
     # `Init_Pot_Dens_Ions_Traps` puts them, each layer's own density at each of its points, so
     # the mobile ones are fixed ions as the immobile are (SimSS with `simss/fixed_ions.patch`).
     held = bool(setup.i("fixIons", 0)) and not bool(setup.i("preCond", 0))
-    problems = ion_region_problems(setup)
-    if problems:
-        raise NotImplementedError("; ".join(problems))
 
     def region(species):  # per layer: its mobile region's index (`ion_regions`), −1 none
         index = -np.ones(len(layers), dtype=int)
@@ -1159,7 +1157,7 @@ def device_arrays(structure: Structure, p: dict, xp=np) -> Device:
 def build_device(setup: Setup, grid_split: str = "exact", surface: str = "extraction",
                  langevin: str = "layer", braun: str = "exact",
                  grid: str = "graded", statistics: str = "boltzmann") -> Device:  # fmt: skip
-    """The device of a SIMsalabim input (`check_supported` first), in NumPy. `grid_split`
+    """The device of a SIMsalabim input (checked by `check_supported`), in NumPy. `grid_split`
     "simss" shares the grid points among the layers as SimSS's 10-byte reals do
     (`layer_points`; docs/differences.md §5), for a comparison point by point; `surface` how
     finite surface recombination at the contacts acts (`SURFACE_MODELS`); `langevin` which

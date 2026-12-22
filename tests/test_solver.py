@@ -227,6 +227,54 @@ def test_unsupported_input_is_refused_by_name(tmp_path) -> None:
         check_supported(read_setup(setup_file))
 
 
+@pytest.mark.parametrize("key, value", [("currDiffInt", "3"), ("R_series", "-1"), ("R_shunt", "0")])
+def test_building_a_device_refuses_what_check_supported_refuses(key, value) -> None:
+    """`build_device` and `device_parameters` check their input themselves."""
+    setup = read_setup(DATA / "thin_l1_light" / "simulation_setup.txt")
+    wrong = dataclasses.replace(setup, raw=dict(setup.raw, **{key: value}))
+    for build in (build_device, device_parameters):
+        with pytest.raises(NotImplementedError, match=key):
+            build(wrong)
+
+
+def test_an_unknown_parameter_is_warned_of_by_name() -> None:
+    """A name that neither SIMsalabim nor jaxdd has, or one in the wrong file, gives a warning
+    that names it, and the device without it to the bit."""
+    from jaxdd.batch import prepare
+    from jaxdd.simss_input import Layer
+
+    setup = read_setup(DATA / "thin_l1_light" / "simulation_setup.txt")
+    layers = list(setup.layers)
+    layers[1] = Layer(dict(layers[1].raw, mun_0="1", T="300"))
+    odd = dataclasses.replace(setup, raw=dict(setup.raw, Rseries="1"), layers=tuple(layers))
+    with pytest.warns(UserWarning) as caught:
+        dev = build_device(odd)
+    (message,) = [str(w.message) for w in caught]
+    assert message.endswith("Rseries (setup), mun_0 (layer 2), T (layer 2)")
+    known = build_device(setup)
+    for a, b in zip(jax.tree_util.tree_leaves(prepare([dev])),
+                    jax.tree_util.tree_leaves(prepare([known])), strict=True):  # fmt: skip
+        np.testing.assert_array_equal(a, b)
+
+
+def test_the_committed_inputs_have_no_unknown_parameter() -> None:
+    """SimSS's and ZimT's inputs and those with jaxdd's own parameters: no warning."""
+    from jaxdd.device import (
+        AUGER_PARAMETERS,
+        ION_SITE_PARAMETERS,
+        LAYER_PARAMETERS,
+        OPTICS_PARAMETERS,
+    )
+    from jaxdd.simss_input import LAYER_NAMES, unknown_parameters
+
+    files = sorted(DATA.glob("*/simulation_setup.txt"))
+    assert len(files) > 40
+    for f in files:
+        assert unknown_parameters(read_setup(f)) == [], f
+    own = AUGER_PARAMETERS + ION_SITE_PARAMETERS + OPTICS_PARAMETERS
+    assert set(LAYER_PARAMETERS + own) <= LAYER_NAMES
+
+
 def test_the_differential_current_reproduces_simss() -> None:
     """`currDiffInt = 1` (`Calc_Curr_Diff`: each interval's Scharfetter–Gummel flux, across an
     interface the current before it plus the current through its traps), on `iface_charged_light`

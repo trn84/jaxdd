@@ -7,6 +7,8 @@ the API, and says so here.
 
 ## [Unreleased]
 
+## [0.7.1] – not yet released
+
 The solver is 0.7.0's, unchanged: every input of `tests/data` gives the same device to the bit.
 
 ### Added

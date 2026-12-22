@@ -9,9 +9,12 @@ output: anyone who sweeps SimSS over a parameter grid can run the same input fil
 
 It reads SIMsalabim's input files and solves one device or a batch of thousands: the J-V curves
 of SimSS 5.36's steady state, with ions free or frozen after a pre-bias, and the transients of
-ZimT 5.36, on CPU and GPU, differentiable in the input's parameters. Against SimSS 5.36 it agrees
-to 1e-6 of the current scale with SimSS's own Bernoulli approximation; where the two differ by
-more, every case found is SimSS's error, documented in [`docs/differences.md`](docs/differences.md).
+ZimT 5.36, on CPU and GPU, differentiable in the input's parameters. On SIMsalabim's
+grid and with SimSS's own Bernoulli approximation it agrees with SimSS 5.36 to a median of 1.4e-6 to
+6.4e-6 of the generation current on three sets of 1024 devices (`validation/tiers_simss.py`). Of the
+157 devices that differ by more than 1e-3, 20 are traced to SimSS's stopping criterion and 3 to the
+rounding of its grid points; the other 134 coincide with a pre-bias that SimSS reports as not
+converged. [`docs/differences.md`](docs/differences.md) describes these and the other differences.
 On one A100 (80 GB) about 3300 J-V curves per second, on two 6500 (a batch is split across
 every GPU the process sees), on a 16-core desktop CPU about 670: 72×, 142× and 15× SimSS on all
 cores of that desktop.

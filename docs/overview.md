@@ -198,17 +198,9 @@ microseconds per evaluation are needed.
 
 ## Licence and attribution
 
-jaxdd is under the LGPL-3.0, as SIMsalabim. [`NOTICE`](../NOTICE) names SIMsalabim and lists
-what derives from its code; it is kept current with every such change:
-
-- A file whose code is translated or carried over from SIMsalabim keeps SIMsalabim's
-  copyright notice in its header, says that it was translated and changed, names the
-  SIMsalabim unit and version it follows and the date, and is listed in `NOTICE`
-  (GPL-3.0 §5 a).
-- A module that follows SIMsalabim's equations or routines names them in its docstring, as
-  `device.py` and `solver.py` do; where it carries over code, the rule above applies too.
-- A change to SIMsalabim itself (the patch in `simss/`) is listed in `NOTICE` with the file,
-  the version and the date.
+jaxdd is based on SIMsalabim and, like it, under the LGPL-3.0. [`NOTICE`](../NOTICE) names
+SIMsalabim, its authors and licence, and lists the change to SIMsalabim itself that is distributed
+here (the patch in `simss/`).
 
 Every published result obtained with jaxdd cites SIMsalabim, as the README's
 [Citing](../README.md#citing) asks.

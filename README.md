@@ -3,9 +3,10 @@
 <p align="center"><a href="https://doi.org/10.5281/zenodo.24871591"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24871591.svg" alt="DOI: 10.5281/zenodo.24871591"></a></p>
 
 A one-dimensional drift-diffusion solver for perovskite solar cells, written in JAX to solve
-hundreds of thousands of devices at once on a data-centre GPU (A100/H100). It follows the device
-model of [SIMsalabim](https://github.com/kostergroup/SIMsalabim) and is validated against its
-output: anyone who sweeps SimSS over a parameter grid can run the same input files in batches.
+hundreds of thousands of devices at once on a data-centre GPU (A100/H100). It is based on
+[SIMsalabim](https://github.com/kostergroup/SIMsalabim) and its device model and is validated
+against its output: anyone who sweeps SimSS over a parameter grid can run the same input files
+in batches.
 
 It reads SIMsalabim's input files and solves one device or a batch of thousands: the J-V curves
 of SimSS 5.36's steady state, with ions free or frozen after a pre-bias, and the transients of
@@ -127,13 +128,12 @@ writes `benchmarks/results/<label>.json`; commit it to add the machine.
 | `assets/` | the logo |
 | `pyproject.toml` | the package's metadata and dependencies |
 | `CHANGELOG.md`, `PLAN.md` | what changed; what is planned |
-| `COPYING.LESSER`, `COPYING`, `NOTICE` | the licence; what derives from SIMsalabim |
+| `COPYING.LESSER`, `COPYING`, `NOTICE` | the licence; SIMsalabim, its authors and licence |
 
 ## Licence
 
 GNU LGPL version 3 ([`COPYING.LESSER`](COPYING.LESSER), supplementing the GNU GPL version 3 in
-[`COPYING`](COPYING)), as SIMsalabim. What derives from SIMsalabim is listed in
-[`NOTICE`](NOTICE).
+[`COPYING`](COPYING)), as SIMsalabim, on which it is based ([`NOTICE`](NOTICE)).
 
 ## Citing
 

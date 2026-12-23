@@ -100,7 +100,8 @@
 # Settings (environment): STEPS; TIERS_ARGS; CHUNK, the batch file of the chunk step; SAMPLES and SAMPLE_ARGS
 # for the sample step; TRPL_SEEDS, TRPL_ARGS and TRPL_MEM for the trpl step; SENS_OUT for the
 # sens3 step; UPLOAD, a public
-# share link of a Nextcloud or ownCloud folder with upload rights (https://HOST/s/TOKEN): the log,
+# share link of a Nextcloud or ownCloud folder with upload rights (https://HOST/s/TOKEN): the log
+# (as jaxdd-apptainer.log),
 # the chains of the sample and trpl steps, the TRPL fits and summaries (validation/trpl_*.json)
 # and the sens3 step's sessions, analysis and archives (sens3-*) are uploaded to it every UPLOAD_EVERY seconds
 # (default 600) while the run lives, and once at its end; LABEL, the machine's name in the plot
@@ -126,16 +127,23 @@ say() { printf '\n== %s  %s\n' "$(date '+%F %T')" "$*"; }
 upload() {
     local base="${UPLOAD%%/s/*}" token="${UPLOAD##*/s/}" f
     token="${token%%[/?#]*}"
-    for f in "$LOG" "$ROOT"/benchmarks/samples/*.npz "$ROOT"/validation/trpl_*.json; do
-        [ -f "$f" ] || continue
-        curl -sS -f -u "$token:" -T "$f" "$base/public.php/webdav/$(basename "$f")" ||
-            echo "!! upload of $(basename "$f") failed"
-    done
-    for f in "$SENS_OUT"/*.json "$SENS_OUT"/upload/*.tar; do
-        [ -f "$f" ] || continue
-        curl -sS -f -u "$token:" -T "$f" "$base/public.php/webdav/sens3-$(basename "$f")" ||
-            echo "!! upload of sens3-$(basename "$f") failed"
-    done
+    send() {  # send FILE NAME
+        [ -f "$1" ] || return 0
+        curl -sS -f -u "$token:" -T "$1" "$base/public.php/webdav/$2" ||
+            echo "!! upload of $2 failed"
+    }
+    # not as apptainer.log: another project's in the same folder has that name
+    send "$LOG" jaxdd-apptainer.log
+    if [[ " $STEPS " == *" sample "* || " $STEPS " == *" trpl "* ]]; then
+        for f in "$ROOT"/benchmarks/samples/*.npz "$ROOT"/validation/trpl_*.json; do
+            send "$f" "$(basename "$f")"
+        done
+    fi
+    if [[ " $STEPS " == *" sens3 "* ]]; then
+        for f in "$SENS_OUT"/*.json "$SENS_OUT"/upload/*.tar; do
+            send "$f" "sens3-$(basename "$f")"
+        done
+    fi
 }
 if [ "${1:-}" = "--upload" ]; then
     pid="$2"

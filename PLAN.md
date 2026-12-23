@@ -70,6 +70,37 @@ describe it. In order of effort:
   reproduced from its published parameters, and the structure of Verschraegen and Burgelman (Thin
   Solid Films 515, 6276 (2007)) within the difference their refinement makes.
 
+### 3.3 Faster fits: how much would a warm start and sorting bring?
+
+A fit solves nearly the same devices again and again, and a batch of many fits holds devices of
+very different difficulty. Both cost Newton steps that may be saved, in every fit, posterior or
+series of ageing states. scipy is not the limit: with 1024 fits at a time its own part is about
+1.3 ms per fit and evaluation, against 26 ms for six J-V curves of an organic cell with traps on
+an RTX 4070 Ti SUPER, before their derivatives. Measure first, change the solver only if it pays.
+
+1. **Warm start across evaluations.** Every evaluation of a fit starts each curve afresh, though
+   the parameters have changed little. Count the Newton steps per voltage now, and when started from
+   the converged state at parameters 0.01, 0.1 and 0.5 decades away (mobility, recombination,
+   trap density), for `solve_batch` and for the steady steps of `solve_transient`. The gain is
+   bounded: within a curve each voltage already starts from the one before. A large step must fall
+   back to the cold start, and the converged result must stay the same within the tolerance.
+   `solve_transient(initial=...)` is no such start: it continues in time from a state.
+2. **Sorting by difficulty.** The handbook recommends it ([docs/batching.md](docs/batching.md),
+   "The lockstep") from quantities known before solving. In a fit the step counts of the last
+   evaluation are known too. Compare the steps paid and needed for random cells with traps, in
+   the order drawn, sorted by such a count, and in smaller batches.
+3. **Two passes for steady steps in `solve_transient`.** `solve_batch` solves its stragglers in a
+   second pass; `solve_transient`, which takes curves at given external voltages with a series
+   resistance, does not, nor does anything inside `jax.jit`. Count what one pass pays there.
+
+The case to measure on: jaxdd-multifit's model `charged` with parameters drawn at random over its
+bounds (`drawn` in its `scripts/twins.py`), 227 curves/s in batches of 128 on that card, against
+about 1020 for the benchmark devices at 16 384. How much of that is the traps, the batch size or
+the lockstep is not known.
+
+Done when: a table of the possible gain of each on this case and on the benchmark devices, and a
+decision which to build.
+
 ## 4 Not planned
 
 - **A fused CUDA kernel**: decided against for now; why, and when it comes back, is in

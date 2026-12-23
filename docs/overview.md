@@ -4,7 +4,7 @@ jaxdd is a one-dimensional drift-diffusion solver for semiconductor devices, per
 cells first. It solves the same discrete equations as
 [SIMsalabim](https://github.com/kostergroup/SIMsalabim) 5.36 (its steady-state program SimSS and
 its transient program ZimT), reads SIMsalabim's input files and is validated against their
-output. What it adds is scale: written in JAX, it solves thousands to hundreds of thousands of
+output. What it adds is scale: written in JAX, it solves thousands to tens of thousands of
 devices at once, on a GPU or on every core of a CPU.
 
 ## The problem it solves

@@ -3,7 +3,7 @@
 <p align="center"><a href="https://doi.org/10.5281/zenodo.24871591"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24871591.svg" alt="DOI: 10.5281/zenodo.24871591"></a></p>
 
 A one-dimensional drift-diffusion solver for perovskite solar cells, written in JAX to solve
-hundreds of thousands of devices at once on a data-centre GPU (A100/H100). It is based on
+tens of thousands of devices at once on a data-centre GPU (A100/H100). It is based on
 [SIMsalabim](https://github.com/kostergroup/SIMsalabim) and its device model and is validated
 against its output: anyone who sweeps SimSS over a parameter grid can run the same input files
 in batches.

@@ -36,9 +36,11 @@ taskset -c 0 python my_sweep.py --part 0 &      # one per core, each pinned
 - **Pin each process to its core.** The flags alone leave a process on about three cores;
   `taskset` (or `os.sched_setaffinity` before JAX is imported, as `benchmarks/run.py` does) holds
   it to one.
-- **Keep the batch per process small (1–4 devices).** Alone a process runs at 20–27 curves/s
-  whatever its batch; with every core busy its working set must fit its share of the cache. On
-  the 5950X with 16 processes: batch 32 gives 43 curves/s in total, 8 147, 4 313, 2 349, 1 375.
+- **Keep the batch per process small (1–4 devices).** With every core busy a process's working
+  set must fit its share of the cache. Measured on the 5950X in November 2026 with an earlier,
+  slower version (the table above has today's rates): 16 processes gave 43 curves/s in total at
+  batch 32, 147 at 8, 313 at 4, 349 at 2 and 375 at 1; one process alone gave 20–27 whatever its
+  batch.
 - **Physical cores, not threads.** 32 processes on the 16-core 5950X are no faster than 16.
 
 ## NVIDIA GPUs

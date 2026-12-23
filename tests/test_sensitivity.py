@@ -164,6 +164,19 @@ def test_a_session_cut_short_leaves_its_commit_and_seconds(tmp_path, monkeypatch
     assert not session["finished"] and session["chunks"] == 0
 
 
+def test_the_shares_of_a_run_are_every_chunk_once(tmp_path) -> None:
+    """Also where the first share has begun before the second looks what there is to do."""
+    config = sa.config_of(1, 8, 34)
+    names = [(c["name"], k) for c, k in sa.chunks(config, tmp_path)[0]]
+    first = [(c["name"], k) for c, k in sa.chunks(config, tmp_path, (0, 2))[0]]
+    done = tmp_path / first[0][0] / f"{first[0][1]:05d}.npz"
+    done.parent.mkdir()
+    done.touch()
+    second = [(c["name"], k) for c, k in sa.chunks(config, tmp_path, (1, 2))[0]]
+    assert len(names) == 24 and sorted(first + second) == sorted(names)
+    assert len(sa.chunks(config, tmp_path, (0, 2))[0]) == len(first) - 1
+
+
 def test_stage_3_covers_the_densities_where_the_indices_change() -> None:
     """Twelve densities over stage 2's range, nine of them up to 2.5e23 m⁻³; 50 cases."""
     densities = np.array(sa.STAGES[3]["densities"])

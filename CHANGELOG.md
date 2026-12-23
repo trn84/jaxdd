@@ -19,7 +19,7 @@ The solver is 0.7.0's, unchanged: every input of `tests/data` gives the same dev
   ignored without a word. The device is the one without them.
 - **`validation/sensitivity.py`**: a global sensitivity analysis (Sobol indices) of the loss by
   mobile ions, in three stages from a test on a CPU to 28 million curves on an A100, which
-  `STEPS=sens3 benchmarks/runpod.sh` runs. The script and its tests; stage 3 has not been run.
+  `STEPS=sens3 benchmarks/apptainer.sh` runs, one process per GPU. The script and its tests; stage 3 has not been run.
 
 ### Changed
 

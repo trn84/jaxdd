@@ -20,11 +20,11 @@ generation is the base case's file, stretched to the device: it is not recompute
 thickness, so the current that a thicker absorber gains by absorbing more is not in the study.
 
 **Stages** (`STAGES`): 1, a test on a CPU; 2, first order and totals on a CPU; 3, the study, on
-one A100. On a CPU single-threaded processes solve small batches, each device built by
-`build_device` on its own grid; on a GPU one process solves large batches that
-`device_tree` builds there under `vmap`, for which the points per layer are those of
-`REFERENCE_NM` in every device. `check` measures what that, 400 points and the voltage step of
-25 mV do to the targets.
+A100s, a process per GPU with its `--share` of the chunks (`STEPS=sens3 benchmarks/apptainer.sh`).
+On a CPU single-threaded processes solve small batches, each device built by `build_device` on its
+own grid; on a GPU one process solves large batches that `device_tree` builds there under `vmap`,
+for which the points per layer are those of `REFERENCE_NM` in every device. `check` measures what
+that, 400 points and the voltage step of 25 mV do to the targets.
 
 **Flags.** A device counts if every voltage up to the second one beyond its `V_oc` converged. A
 device that does not count, or has no `V_oc` in the range, is not replaced: its block is left
@@ -345,10 +345,11 @@ def devices_per_case(config: dict) -> int:
     return config["n"] * block_size(config["second"], D)
 
 
-def chunks(config: dict, out: Path) -> tuple[list[tuple[dict, int]], int]:
-    """The chunks (case, number) without a result, and how many there are."""
+def chunks(config: dict, out: Path, share=(0, 1)) -> tuple[list[tuple[dict, int]], int]:
+    """The chunks (case, number) without a result, and how many there are; of `share` (k, n) every
+    n-th from the k-th on, whatever is solved already: n processes never take the same one."""
     total = -(-devices_per_case(config) // config["chunk"])
-    every = [(case, k) for case in cases(config) for k in range(total)]
+    every = [(case, k) for case in cases(config) for k in range(total)][share[0] :: share[1]]
     return [(c, k) for c, k in every if not chunk_path(out, c, k).exists()], len(every)
 
 
@@ -476,19 +477,29 @@ def _on_gpu(config, out, todo, batch, between, report) -> None:
         report(row | {"compile": sum(compiled) - before})
 
 
-def run(config: dict, out: Path, gpu: bool, procs: int, batch: int, between: int) -> dict:
+def _replace(file: Path, text: str) -> None:
+    """`file` with this text, there whole or not at all, also where two processes write it."""
+    part = file.with_suffix(f".{os.getpid()}.part")
+    part.write_text(text)
+    os.replace(part, file)
+
+
+def run(config: dict, out: Path, gpu: bool, procs: int, batch: int, between: int,
+        share: tuple[int, int] = (0, 1)) -> dict:  # fmt: skip
     out.mkdir(parents=True, exist_ok=True)
     file = out / "config.json"
     if file.exists():
         if json.loads(file.read_text()) != json.loads(json.dumps(config)):
             raise SystemExit(f"{file} describes another study; use another --out")
     else:
-        file.write_text(json.dumps(config, indent=1) + "\n")
-    todo, total = chunks(config, out)
-    print(f"{len(todo)} of {total} chunks to solve", flush=True)
+        _replace(file, json.dumps(config, indent=1) + "\n")
+    todo, total = chunks(config, out, share)
+    of = f" (share {share[0]} of {share[1]})" if share[1] > 1 else ""
+    print(f"{len(todo)} of {total} chunks to solve{of}", flush=True)
     sums = {"build": 0.0, "solve": 0.0, "compile": 0.0, "curves": 0}
     # The machine and the commit as the run starts: the checkout may change under a long one.
     stamp, about = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"), machine(gpu)
+    stamp += f"_{share[0]}of{share[1]}" if share[1] > 1 else ""
     start, shown, count = time.perf_counter(), 0.0, 0
 
     def save() -> dict:
@@ -496,17 +507,15 @@ def run(config: dict, out: Path, gpu: bool, procs: int, batch: int, between: int
         wall = time.perf_counter() - start
         session = about | {
             "mode": "gpu" if gpu else "cpu", "procs": 1 if gpu else procs, "batch": batch,
-            "between": between, "finished": count == len(todo), "chunks": count,
-            "curves": sums["curves"], "seconds_total": wall,
+            "between": between, "share": list(share),
+            "finished": count == len(todo), "chunks": count, "curves": sums["curves"],
+            "seconds_total": wall,
             "curves_per_s_total": sums["curves"] / wall if count else None,
             # Summed over the processes on a CPU; `solve` and `build` hold their compilation.
             "process_seconds": {k: sums[k] for k in ("build", "solve", "compile")},
         }  # fmt: skip
         if todo:
-            file = out / f"session_{stamp}.json"
-            part = file.with_suffix(".part")
-            part.write_text(json.dumps(session, indent=1) + "\n")
-            os.replace(part, file)
+            _replace(out / f"session_{stamp}.json", json.dumps(session, indent=1) + "\n")
         return session
 
     save()
@@ -824,10 +833,11 @@ def plan(config: dict) -> None:
         print(f"  {name:8s} {lo:.4g} to {hi:.4g} {'(log)' if log else '':5s} {source}")
     # This study's devices, which cost more than the paper's sets: the start at the pre-bias waits
     # for a batch's slowest device, and the interfaces have traps. The CPU's rate is stage 2's
-    # with everything. The A100's is extrapolated, not measured: 230 to 280 curves/s on an RTX
-    # 4070 Ti SUPER (batches of 2176 and 4096), times 3.1, the paper's ratio of the two cards.
+    # with everything. The A100s' is extrapolated, not measured: 230 to 280 curves/s on an RTX
+    # 4070 Ti SUPER (batches of 1024 to 4096), times 2.7, the ratio of an A100 with 40 GB to it
+    # on `hard.py`'s devices and on `bench.py`'s, times two cards.
     # SimSS's are those of its 256 runs (`simss`), upper bounds.
-    for name, slow, fast in (("one A100, extrapolated", 650, 950),
+    for name, slow, fast in (("two A100s of 40 GB, extrapolated", 1100, 1500),
                              ("16-core desktop CPU", 372, 372),
                              ("SimSS on that CPU", 0.53, 0.68)):  # fmt: skip
         print(f"  {name}: {total / fast / 3600:.1f} h to {total / slow / 3600:.1f} h")
@@ -844,6 +854,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch", type=int, help="devices per batch: 16384 on a GPU, 2 on a CPU")
     parser.add_argument("--between", type=int, default=0,
                         help="solve_batch's: voltages put between where one failed")  # fmt: skip
+    parser.add_argument("--share", default="0/1", metavar="K/N",
+                        help="run: the K-th of N shares, for N processes at once")  # fmt: skip
     parser.add_argument("--devices", type=int, default=256, help="of check and simss")
     parser.add_argument("--docker", help="image with both SimSS binaries, for simss")
     parser.add_argument("--tight", type=int, default=64, help="simss: devices rerun at 1e-9")
@@ -854,6 +866,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--out DIR")
     if args.command == "simss" and not args.docker:
         parser.error("--docker IMAGE")
+    share = tuple(int(v) for v in args.share.split("/"))
+    if len(share) != 2 or not 0 <= share[0] < share[1]:
+        parser.error("--share K/N with 0 <= K < N")
     batch = args.batch or (16384 if args.gpu else 2)
     # A chunk is one batch on a GPU; on a CPU some seconds of one process.
     config = config_of(args.stage, args.n, batch if args.gpu else 272)
@@ -867,7 +882,7 @@ def main(argv: list[str] | None = None) -> int:
 
             if jax.default_backend() == "cpu":
                 parser.error("--gpu: JAX sees no GPU")
-        run(config, args.out, args.gpu, args.procs, batch, args.between)
+        run(config, args.out, args.gpu, args.procs, batch, args.between, share)
     elif args.command == "check":
         args.out.mkdir(parents=True, exist_ok=True)
         check(config, args.devices, args.out)

@@ -38,14 +38,8 @@
 #              passes and in one and the Newton steps a batch pays; on the first GPU and, where
 #              the pod has several, on all of them with 16384 devices per GPU; not in the
 #              default steps (about 10 min a GPU count on an A100)
-#   sens3      validation/sensitivity.py, stage 3: the sensitivity study, 27.9 million curves on
-#              the first GPU, into SENS_OUT; a start after an interruption goes on where it
-#              stopped; not in the default steps (8 to 12 h on an A100, extrapolated). One
-#              voltage put between where one failed: of 14 devices with free ions that had not
-#              converged in a run of 64 points of the sequence, that solved all
 #
-# Settings (environment): STEPS; TIERS_ARGS; SENS_OUT, the study's directory (default:
-# results/sens3); LABEL, the machine's name in the plot (default: the GPU's
+# Settings (environment): STEPS; TIERS_ARGS; LABEL, the machine's name in the plot (default: the GPU's
 # name and "pod"); CPU_PROCS, the processes of the CPU part (default: the cores the pod's
 # cgroup grants, not the host's, which os.cpu_count() would give); VENV. Everything is
 # appended to benchmarks/runpod.log (not committed).
@@ -144,12 +138,8 @@ if [ "${1:-}" = "--inside" ]; then
                     (cd validation && "$py" tiers.py $(( 16384 * gpus )) $(( 16384 * gpus )) simss)
                 fi
                 ;;
-            sens3)
-                CUDA_VISIBLE_DEVICES=0 "$py" validation/sensitivity.py run --stage 3 --gpu \
-                    --between 1 --out "${SENS_OUT:-$ROOT/results/sens3}"
-                ;;
             *)
-                echo "unknown step $step (info tests breakdown bench scan hard run run1 tiers sens3)"
+                echo "unknown step $step (info tests breakdown bench scan hard run run1 tiers)"
                 ;;
         esac || echo "!! step $step failed (exit $?); going on"
     done
@@ -186,7 +176,6 @@ CPU_PROCS="${CPU_PROCS:-$(pod_cores)}"
 COMMIT="$(git rev-parse --short=12 HEAD)$(git diff --quiet || echo ' with local changes')"
 export STEPS LABEL CPU_PROCS
 [ -n "${TIERS_ARGS:-}" ] && export TIERS_ARGS
-[ -n "${SENS_OUT:-}" ] && export SENS_OUT
 
 start=$(( $(stat -c %s "$LOG" 2>/dev/null || echo 0) + 1 ))
 {

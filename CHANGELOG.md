@@ -7,7 +7,7 @@ the API, and says so here.
 
 ## [Unreleased]
 
-## [0.7.1] – not yet released
+## [0.7.1] – 2026-12-23
 
 The solver is 0.7.0's but for the fix below: every input of `tests/data` gives the same device to
 the bit, and its steady-state cases the same curves to the bit.
@@ -521,7 +521,8 @@ of devices on CPUs and NVIDIA GPUs, differentiable in the input's parameters.
   depletion zones; ZimT's `varFile` is not written. A transient is not split across several GPUs.
 - AMD GPUs: prepared for the MI50 (gfx906, JAX 0.4.31 in a ROCm image), not yet measured.
 
-[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/trn84/jaxdd/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/trn84/jaxdd/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/trn84/jaxdd/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/trn84/jaxdd/compare/v0.5.0...v0.6.0

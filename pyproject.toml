@@ -73,5 +73,6 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.pytest.ini_options]
-# In parallel, a worker per physical core (pytest-xdist); `-n 0` runs them in one process.
-addopts = "-n auto --dist worksteal"
+# In parallel (pytest-xdist); `-n 0` runs them in one process. Not `-n auto`: a worker grows to
+# several GB, and one per core has filled the RAM of a 64 GB machine.
+addopts = "-n 4 --dist worksteal"

@@ -86,6 +86,8 @@ CURRENT_STEP_CAP = 1e-3
 #: before) the error left is about the step squared, so Newton stops there.
 QUADRATIC_TOL = 1e-5
 QUADRATIC_RATIO = 1e-2
+#: Two voltages closer than this (V) are one: the scan does not extrapolate from them.
+SAME_VOLTAGE = 1e-9
 
 
 def _device_tree(dev: Device, xp=np) -> dict:
@@ -988,7 +990,10 @@ def _solve_one(d, voltages, B, tol, max_iter, start_iter, strict, states=False):
         Vint, turn = x
         carry = jax.tree_util.tree_map(lambda s0, c: jnp.where(turn, s0, c), start, carry)
         y, logs, y_prev, logs_prev, V_last, V_before, branch = carry
-        ratio = jnp.where(V_last != V_before, (Vint - V_last) / (V_last - V_before), 0.0)
+        # Two solutions at practically one voltage (a pre-bias of 0.525 V and a voltage one digit
+        # of round-off beside it) differ by round-off, not by a direction: none from those.
+        apart = jnp.abs(V_last - V_before) > SAME_VOLTAGE
+        ratio = jnp.where(apart, (Vint - V_last) / jnp.where(apart, V_last - V_before, 1.0), 0.0)
         guess = y + jnp.clip(ratio * (y - y_prev), -caps, caps)
         logs_guess = logs + jnp.clip(ratio * (logs - logs_prev), -ION_LOG_CAP, ION_LOG_CAP)
         # The contacts start in the last converged solution's branches (`solver._scan`).

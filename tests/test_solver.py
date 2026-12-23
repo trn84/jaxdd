@@ -1625,6 +1625,27 @@ def test_a_dark_scan_with_a_density_far_below_the_floor_converges() -> None:
     assert np.max(np.abs(J - ref["Jext"])) < 2e-5 * np.max(np.abs(ref["Jext"]))
 
 
+@pytest.mark.parametrize("towards", [-1.0, 1.0])
+def test_a_voltage_one_digit_beside_the_pre_bias_costs_no_steps(towards: float) -> None:
+    """Regression: `np.linspace` gives 0.525 V one digit of round-off beside a pre-bias of
+    0.525 V. The scan extrapolated the next start along that distance of 1e-16 V, a start far
+    off, and took up to 39 Newton steps there. The steps are those of the voltages that hold
+    the pre-bias exactly, and so is the current."""
+    from jaxdd.batch import prepare, solve_batch
+
+    setup = read_setup(DATA / "frozen_1e17_x1_thin_light" / "simulation_setup.txt")
+    setup = dataclasses.replace(setup, raw=dict(setup.raw, Vpre="0.525"))
+    batch = prepare([build_device(setup)])
+    exact = np.round(np.arange(0.4, 0.7, 0.025), 6)
+    beside = np.where(exact == 0.525, np.nextafter(0.525, 0.525 + towards), exact)
+    assert (beside != exact).sum() == 1
+    J, ok, steps = map(np.asarray, solve_batch(batch, exact))
+    J_beside, ok_beside, steps_beside = map(np.asarray, solve_batch(batch, beside))
+    assert ok.all() and ok_beside.all()
+    np.testing.assert_array_equal(steps_beside, steps)
+    assert np.max(np.abs(J_beside - J)) < 1e-9 * np.max(np.abs(J))
+
+
 @pytest.mark.parametrize("bern", ["exact", "simss"])
 @pytest.mark.parametrize(
     "case",

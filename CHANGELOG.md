@@ -9,7 +9,8 @@ the API, and says so here.
 
 ## [0.7.1] – not yet released
 
-The solver is 0.7.0's, unchanged: every input of `tests/data` gives the same device to the bit.
+The solver is 0.7.0's but for the fix below: every input of `tests/data` gives the same device to
+the bit, and its steady-state cases the same curves to the bit.
 
 ### Added
 
@@ -23,6 +24,14 @@ The solver is 0.7.0's, unchanged: every input of `tests/data` gives the same dev
 - **`build_device` and `device_parameters` check their input** (`check_supported`): `R_series` < 0,
   `R_shunt` = 0 and a `currDiffInt` other than 1 or 2 raise `NotImplementedError` naming the
   parameter. Before, only a caller of `check_supported` saw this; `currDiffInt = 3` was solved as 2.
+
+### Fixed
+
+- **`solve_batch`, `solve_states`: a voltage one digit of round-off beside the pre-bias** (0.525 V
+  of `np.linspace` beside `Vpre = 0.525`) no longer spoils the start of the next voltage. The scan
+  extrapolated from two solutions 1e-16 V apart; the current was right, but the voltage took up to
+  39 Newton steps, and the whole batch with it. Two voltages closer than 1e-9 V are now one
+  (`batch.SAME_VOLTAGE`).
 
 ## [0.7.0] – 2026-12-12
 

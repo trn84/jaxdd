@@ -177,7 +177,10 @@ that needs no stage pays nothing for them.
 each voltage from the linear extrapolation of the last two solutions (SIMsalabim's
 `Extrapolate_Solution`) instead of from the last one saves Newton steps at every voltage:
 with the quadratic stop below, 2.8 steps per voltage on the benchmark devices instead of 4.6. The first voltage of each direction starts from the pre-bias solution
-as it is. The one-device `solve_jv` scans the voltages in the order given, from the pre-bias to
+as it is, and so does the second where the first is the pre-bias itself: two voltages closer than
+1e-9 V (`batch.SAME_VOLTAGE`) are one. `np.linspace` gives 0.525 V one digit of round-off beside a
+pre-bias of 0.525 V; extrapolated along that 1e-16 V the start was far off, and the voltage took
+up to 39 Newton steps instead of at most 11 on 256 devices of a parameter grid with ions. The one-device `solve_jv` scans the voltages in the order given, from the pre-bias to
 the first, and starts each voltage from the last converged solution, without extrapolating.
 
 **Why outwards from the pre-bias.** With the ions frozen (or free, or none) the steady state at

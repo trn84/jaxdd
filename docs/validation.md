@@ -848,6 +848,7 @@ runner over an hour. The main ones:
 | `test_jv_reproduces_simss` | the J-V curve of `tests/data/thin_l1_light` against SimSS's `JV.dat` |
 | `test_jv_with_ions_reproduces_simss` | the same for frozen and free ions |
 | `test_batch_matches_the_one_device_solver` | `solve_batch` against `solve_jv` |
+| `test_a_voltage_one_digit_beside_the_pre_bias_costs_no_steps` | a voltage one digit of round-off beside the pre-bias: the steps and the current of the voltages that hold the pre-bias exactly ([solver.md](solver.md), "Why extrapolate") |
 | `test_a_dark_scan_with_a_density_far_below_the_floor_converges` | a dark scan with densities far below the convergence floor: every voltage converges, the current monotone and zero at 0 V, SimSS's curve (the extrapolated start, [solver.md](solver.md)) |
 | `test_free_ions_keep_their_number` | the ions' constraint holds to round-off |
 | `tests/test_steric.py` | ions bounded by their sites: Boltzmann's curve to the bit without sites and to 1e-10 with 1e35 m⁻³; at 10–100× the mean density no density above the sites, one electrochemical potential over the layer, the number kept; the start's normalisation; the blocks against autodiff in saturation; batch against one device, frozen against free at the pre-bias; the gradient in `N_max`; a hard device that cycled from Poisson's start converges from Boltzmann's; in time with sites at 1e35 Boltzmann's transient to 1e-9 with either ion flux, with 1e26 not, the modified drift without sites Boltzmann's to the bit; refused below the mean density |

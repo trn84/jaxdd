@@ -51,6 +51,11 @@ about 0.25 V across a 500 nm absorber — and `η` off by 4e-3 to 3.7e-2 (`J_SC`
 `L_diff/d` 0.2). Given SimSS's frozen ion numbers (the device's `anion_total`, `cation_total`),
 jaxdd reproduces SimSS's curves to 9e-5 of `η`: the whole gap is the ions' number.
 
+On the hard set of `validation/tiers.py`, 134 devices still differ by more than 1e-3 of the
+generation current with SimSS at tolerances of 1e-9, all with a pre-bias that did not converge.
+With SimSS's frozen ion numbers (and its split of the grid points, `grid_split="simss"`) jaxdd
+comes to within 2.0e-5 of all of them, with its frozen profile to within 2.6e-7.
+
 **jaxdd.** The pre-bias by Newton with the ions' number as a constraint, held to round-off
 (1e-15 of `N·L`); a pre-bias that does not converge is flagged (`converged` false at every
 voltage of the scan), never frozen silently. To reproduce SimSS's number, set the device's ion

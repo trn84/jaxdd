@@ -10,14 +10,16 @@ figure has the machines measured with the current code.
 | A100-SXM4-80GB, batch 16384 | ~3300 | — |
 | RTX 4070 Ti SUPER, batch 16384 | ~1020 | — |
 | Ryzen 9 5950X (16 cores), CPU | ~670 | ~46 |
-| one CPU core | ~58 | ~0.5 (2 s per curve) |
+| Ryzen 9 5950X, one process alone on one core | ~60 | ~2.9 |
 
 A desktop's rates depend on its state as much as on the code, and a short measurement on what
 else runs in that moment: the same 5950X, a browser open, has run jaxdd's 1024 curves in 1.6 to
 2.0 s (640 to 520 curves/s) within minutes. `benchmarks/run.py` therefore times both programs
 over ten seconds or more (jaxdd on the CPU 160 times its batch per process, SimSS 32 runs per
 process: its Docker start, about a second, counts in its time). The README's factors are one
-day's measurement of each.
+day's measurement of each. The row of one core is of the easy set (`validation/tiers_cpu.py` and
+`validation/tiers_simss.py` with `--procs 1`, 2026-12-04); SimSS's 32 runs took 11 s, the
+container's start among them.
 
 ## CPU: one small process per core
 

@@ -13,8 +13,9 @@ ZimT 5.36, on CPU and GPU, differentiable in the input's parameters. On SIMsalab
 grid and with SimSS's own Bernoulli approximation it agrees with SimSS 5.36 to a median of 1.4e-6 to
 6.4e-6 of the generation current on three sets of 1024 devices (`validation/tiers_simss.py`). Of the
 157 devices that differ by more than 1e-3, 20 are traced to SimSS's stopping criterion and 3 to the
-rounding of its grid points; the other 134 coincide with a pre-bias that SimSS reports as not
-converged. [`docs/differences.md`](docs/differences.md) describes these and the other differences.
+rounding of its grid points; the other 134 come from the ions that SimSS froze after a pre-bias
+that had not converged: with SimSS's frozen ion profile jaxdd reproduces all of them.
+[`docs/differences.md`](docs/differences.md) describes these and the other differences.
 On one A100 (80 GB) about 3300 J-V curves per second, on two 6500 (a batch is split across
 every GPU the process sees), on a 16-core desktop CPU about 670: 72×, 142× and 15× SimSS on all
 cores of that desktop.
@@ -111,6 +112,22 @@ SimSS needs the release's `simss` and, for the frozen-ion case, the patched `sim
 [`simss/`](simss/README.md) builds an image with both. On a CPU jaxdd runs one single-threaded
 process per core, its fastest use of a CPU ([`docs/hardware.md`](docs/hardware.md)). Each run
 writes `benchmarks/results/<label>.json`; commit it to add the machine.
+
+## Files
+
+| Path | What |
+|---|---|
+| `src/jaxdd/` | the program, a Python package; its modules one by one: [`docs/overview.md`](docs/overview.md#the-repository) |
+| `docs/` | the handbook |
+| `tests/` | the test suite (pytest); `tests/data/` holds input files and the curves and transients of SimSS and ZimT as reference |
+| `validation/` | the comparisons with SimSS, the test run above with its expected output, and timings |
+| `benchmarks/` | curves per second of jaxdd and SimSS per machine, results and figure |
+| `simss/` | a container image with SimSS 5.36 and the patch for frozen ions |
+| `rocm/` | scripts for the AMD MI50 |
+| `assets/` | the logo |
+| `pyproject.toml` | the package's metadata and dependencies |
+| `CHANGELOG.md`, `PLAN.md` | what changed; what is planned |
+| `COPYING.LESSER`, `COPYING`, `NOTICE` | the licence; what derives from SIMsalabim |
 
 ## Licence
 

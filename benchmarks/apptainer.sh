@@ -86,24 +86,16 @@
 #                STEPS=trpl TRPL_ARGS="--neutral --background --walkers 256 --steps 1500 \
 #                    --every 25" UPLOAD=https://HOST/s/TOKEN benchmarks/apptainer.sh
 #              Before the chains, the best fit once (trpl_sample.py --fit-only).
-#   sens3      validation/sensitivity.py, stage 3: the sensitivity study, 27.9 million curves, one
-#              process per GPU of the job with its share of the batches of 16384, each batch
-#              saved to SENS_OUT (default results/sens3): a job that ends loses the batch in
-#              hand, the next start goes on, also with another number of GPUs. Then the
-#              analysis and an archive per case for UPLOAD. 5 to 7 h on two A100s of 40 GB,
-#              extrapolated; not in the default steps:
-#                STEPS="info sens3" UPLOAD=https://HOST/s/TOKEN benchmarks/apptainer.sh
 #
 # STEPS=all runs every step of a full measurement: info tests breakdown bench hard steric slots
-# transient run (about 40 min on an A100; not tiers, gpus, grid, chunk, sample, trpl, sens3).
+# transient run (about 40 min on an A100; not tiers, gpus, grid, chunk, sample, trpl).
 #
 # Settings (environment): STEPS; TIERS_ARGS; CHUNK, the batch file of the chunk step; SAMPLES and SAMPLE_ARGS
-# for the sample step; TRPL_SEEDS, TRPL_ARGS and TRPL_MEM for the trpl step; SENS_OUT for the
-# sens3 step; UPLOAD, a public
+# for the sample step; TRPL_SEEDS, TRPL_ARGS and TRPL_MEM for the trpl step; UPLOAD, a public
 # share link of a Nextcloud or ownCloud folder with upload rights (https://HOST/s/TOKEN): the log
 # (as jaxdd-apptainer.log),
-# the chains of the sample and trpl steps, the TRPL fits and summaries (validation/trpl_*.json)
-# and the sens3 step's sessions, analysis and archives (sens3-*) are uploaded to it every UPLOAD_EVERY seconds
+# the chains of the sample and trpl steps, and the TRPL fits and summaries (validation/trpl_*.json)
+# are uploaded to it every UPLOAD_EVERY seconds
 # (default 600) while the run lives, and once at its end; LABEL, the machine's name in the plot
 # (default: the GPU's name and "apptainer"); SIF, the image file (default cuda129.sif in the
 # repository); IMAGE, where it is pulled from. Everything is appended to benchmarks/apptainer.log
@@ -117,7 +109,6 @@ SIF="${SIF:-$ROOT/cuda129.sif}"
 IMAGE="${IMAGE:-docker://nvidia/cuda:12.9.1-base-ubuntu24.04}"
 VENV="${VENV:-$ROOT/.venvct}"
 LOG="$ROOT/benchmarks/apptainer.log"
-SENS_OUT="${SENS_OUT:-$ROOT/results/sens3}"
 STEPS="${STEPS:-info tests breakdown bench hard slots run}"
 [ "$STEPS" = "all" ] && STEPS="info tests breakdown bench hard steric slots transient run"
 
@@ -137,11 +128,6 @@ upload() {
     if [[ " $STEPS " == *" sample "* || " $STEPS " == *" trpl "* ]]; then
         for f in "$ROOT"/benchmarks/samples/*.npz "$ROOT"/validation/trpl_*.json; do
             send "$f" "$(basename "$f")"
-        done
-    fi
-    if [[ " $STEPS " == *" sens3 "* ]]; then
-        for f in "$SENS_OUT"/*.json "$SENS_OUT"/upload/*.tar; do
-            send "$f" "sens3-$(basename "$f")"
         done
     fi
 }
@@ -273,40 +259,8 @@ if [ "${1:-}" = "--inside" ]; then
                     wait "$pid" || echo "!! a trpl chain failed (exit $?)"
                 done
                 ;;
-            sens3)
-                # the GPUs of this job: those of CUDA_VISIBLE_DEVICES, else all
-                if [ -n "${CUDA_VISIBLE_DEVICES:-}" ]; then
-                    IFS=, read -ra gpus <<< "$CUDA_VISIBLE_DEVICES"
-                else
-                    mapfile -t gpus < <(nvidia-smi --query-gpu=index --format=csv,noheader)
-                fi
-                [ "${#gpus[@]}" -ge 1 ] || gpus=(0)
-                pids=()
-                for k in "${!gpus[@]}"; do
-                    (CUDA_VISIBLE_DEVICES="${gpus[$k]}" "$py" -u validation/sensitivity.py run \
-                        --stage 3 --gpu --between 1 --share "$k/${#gpus[@]}" --out "$SENS_OUT" \
-                        2>&1 | grep --line-buffered -v Warning |
-                        sed -u "s/^/[GPU ${gpus[$k]}] /") &
-                    pids+=($!)
-                done
-                failed=0
-                for pid in "${pids[@]}"; do
-                    wait "$pid" || failed=1
-                done
-                if [ "$failed" = 1 ]; then
-                    echo "!! a share of sens3 failed; the same start again goes on with it"
-                    (exit 1)
-                else
-                    JAX_PLATFORMS=cpu "$py" validation/sensitivity.py analyse --out "$SENS_OUT" &&
-                        mkdir -p "$SENS_OUT/upload" &&
-                        for d in "$SENS_OUT"/*sun*/; do
-                            tar -C "$SENS_OUT" -cf "$SENS_OUT/upload/$(basename "$d").tar" \
-                                "$(basename "$d")"
-                        done
-                fi
-                ;;
             *)
-                echo "unknown step $step (info tests breakdown bench hard tiers steric slots gpus grid run chunk transient sample trpl sens3)"
+                echo "unknown step $step (info tests breakdown bench hard tiers steric slots gpus grid run chunk transient sample trpl)"
                 ;;
         esac || echo "!! step $step failed (exit $?); going on"
     done
@@ -329,7 +283,7 @@ if pgrep -u "$(id -un)" -f "benchmarks/apptainer.sh --inside" >/dev/null; then
 fi
 if [ -n "${SLURM_JOB_ID:-}" ]; then
     echo "this job has $(squeue -h -j "$SLURM_JOB_ID" -o %L 2>/dev/null || echo '?') left" \
-         "(every default step: about 20 min on an A100; the sample, trpl and sens3 steps hours)"
+         "(every default step: about 20 min on an A100; the sample and trpl steps hours)"
 fi
 
 # The host's LD_LIBRARY_PATH stays out, as do the image's CUDA compat libraries, which need a
@@ -363,7 +317,6 @@ export APPTAINERENV_STEPS="$STEPS" APPTAINERENV_LABEL="$LABEL" APPTAINERENV_JAXD
 [ -n "${TRPL_SEEDS:-}" ] && export APPTAINERENV_TRPL_SEEDS="$TRPL_SEEDS"
 [ -n "${TRPL_ARGS:-}" ] && export APPTAINERENV_TRPL_ARGS="$TRPL_ARGS"
 [ -n "${TRPL_MEM:-}" ] && export APPTAINERENV_TRPL_MEM="$TRPL_MEM"
-export SENS_OUT APPTAINERENV_SENS_OUT="$SENS_OUT"  # for the uploads and in the container
 if [[ " $STEPS " == *" chunk "* ]]; then
     [ -f "${CHUNK:-}" ] || { echo "the chunk step needs CHUNK=<batch file>"; exit 1; }
     export APPTAINERENV_CHUNK="$(realpath "$CHUNK")"

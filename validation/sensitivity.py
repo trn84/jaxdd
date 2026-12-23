@@ -31,8 +31,8 @@ device that does not count, or has no `V_oc` in the range, is not replaced: its 
 out of that case, and the numbers are reported.
 
 Results: one `.npz` per chunk of devices in `DIR/<case>/`, `config.json` (what is solved; a run
-into a directory with another one is refused), one `session_*.json` per run (version, commit,
-machine, seconds), `analysis.json`.
+into a directory with another one is refused), one `session_*.json` per run (version and commit
+at its start, machine, seconds so far, `finished`), `analysis.json`.
 """
 
 from __future__ import annotations
@@ -100,8 +100,11 @@ WORK_FUNCTION_OFFSET = 0.275
 #: the ranges in the logarithm.
 REFERENCE_NM = (17.3, 500.0, 17.3)
 
-DENSITIES_12 = tuple(float(f"{x:.4g}") for x in np.logspace(21, np.log10(4e24), 12))  # m⁻³
-DENSITIES_10 = tuple(float(f"{x:.4g}") for x in np.logspace(21, np.log10(4e24), 10))
+DENSITIES_10 = tuple(float(f"{x:.4g}") for x in np.logspace(21, np.log10(4e24), 10))  # m⁻³
+#: Stage 3: nine up to 2.5e23, a factor of 2 apart, and three above, a factor of 2.5 apart. In
+#: stage 2 the indices of the loss change with the density below about 1e23 and hardly above.
+DENSITIES_12 = tuple(float(f"{x:.4g}") for x in (*np.geomspace(1e21, 2.5e23, 9),
+                                                 *np.geomspace(2.5e23, 4e24, 4)[1:]))  # fmt: skip
 STAGES = {
     1: dict(n=256, second=True, kinds=["none", "frozen", "free"], densities=[1e23], suns=[1.0]),
     2: dict(n=8192, second=False, kinds=["none", "frozen"], densities=list(DENSITIES_10),
@@ -381,6 +384,7 @@ def solve_chunk(config: dict, sample, case: dict, k: int, out: Path, batch: int,
         build, solve = build + t1 - t0, solve + time.perf_counter() - t1
         J[a : a + m], ok[a : a + m], its[a : a + m] = result
         J_gen[a : a + m] = light[:m] * case["suns"]
+        del devices  # a GPU then holds one batch, not two, while it builds the next
     values, good, has = targets(V, J, ok, J_gen)
     kept = np.flatnonzero(np.isin(index, kept_rows(config)))
     path = chunk_path(out, case, k)
@@ -481,9 +485,31 @@ def run(config: dict, out: Path, gpu: bool, procs: int, batch: int, between: int
     else:
         file.write_text(json.dumps(config, indent=1) + "\n")
     todo, total = chunks(config, out)
-    print(f"{len(todo)} of {total} chunks to solve")
+    print(f"{len(todo)} of {total} chunks to solve", flush=True)
     sums = {"build": 0.0, "solve": 0.0, "compile": 0.0, "curves": 0}
+    # The machine and the commit as the run starts: the checkout may change under a long one.
+    stamp, about = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"), machine(gpu)
     start, shown, count = time.perf_counter(), 0.0, 0
+
+    def save() -> dict:
+        """The session so far, in its file: one that is cut short leaves its seconds too."""
+        wall = time.perf_counter() - start
+        session = about | {
+            "mode": "gpu" if gpu else "cpu", "procs": 1 if gpu else procs, "batch": batch,
+            "between": between, "finished": count == len(todo), "chunks": count,
+            "curves": sums["curves"], "seconds_total": wall,
+            "curves_per_s_total": sums["curves"] / wall if count else None,
+            # Summed over the processes on a CPU; `solve` and `build` hold their compilation.
+            "process_seconds": {k: sums[k] for k in ("build", "solve", "compile")},
+        }  # fmt: skip
+        if todo:
+            file = out / f"session_{stamp}.json"
+            part = file.with_suffix(".part")
+            part.write_text(json.dumps(session, indent=1) + "\n")
+            os.replace(part, file)
+        return session
+
+    save()
 
     def report(row: dict) -> None:
         nonlocal shown, count
@@ -496,22 +522,13 @@ def run(config: dict, out: Path, gpu: bool, procs: int, batch: int, between: int
             left = now / count * (len(todo) - count)
             print(f"{count}/{len(todo)} chunks, {sums['curves'] / now:.0f} curves/s with "
                   f"everything, about {left / 60:.0f} min left", flush=True)  # fmt: skip
+            save()
 
     if todo and gpu:
         _on_gpu(config, out, todo, batch, between, report)
     elif todo:
         _on_cpu(config, out, todo, min(procs, len(todo)), batch, between, report)
-    wall = time.perf_counter() - start
-    session = machine(gpu) | {
-        "mode": "gpu" if gpu else "cpu", "procs": 1 if gpu else procs, "batch": batch,
-        "between": between, "chunks": len(todo), "curves": sums["curves"],
-        "seconds_total": wall, "curves_per_s_total": sums["curves"] / wall if todo else None,
-        # Summed over the processes on a CPU; `solve` and `build` hold their compilation.
-        "process_seconds": {k: sums[k] for k in ("build", "solve", "compile")},
-    }  # fmt: skip
-    if todo:
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        (out / f"session_{stamp}.json").write_text(json.dumps(session, indent=1) + "\n")
+    session = save()
     print(json.dumps(session, indent=1))
     return session
 
@@ -805,11 +822,15 @@ def plan(config: dict) -> None:
           f"{V.size} voltages")  # fmt: skip
     for name, log, lo, hi, source in PARAMETERS:
         print(f"  {name:8s} {lo:.4g} to {hi:.4g} {'(log)' if log else '':5s} {source}")
-    # Table 4 of the paper, the easy and the hard set; not measured on the devices of this study.
-    for name, slow, fast in (("one A100", 1781, 3268), ("16-core desktop CPU", 646, 668),
-                             ("SimSS on that CPU", 6.4, 45.7)):  # fmt: skip
-        print(f"  at the paper's rates, solver only, {name}: {total / fast / 3600:.2f} h to "
-              f"{total / slow / 3600:.2f} h")  # fmt: skip
+    # This study's devices, which cost more than the paper's sets: the start at the pre-bias waits
+    # for a batch's slowest device, and the interfaces have traps. The CPU's rate is stage 2's
+    # with everything. The A100's is extrapolated, not measured: 230 to 280 curves/s on an RTX
+    # 4070 Ti SUPER (batches of 2176 and 4096), times 3.1, the paper's ratio of the two cards.
+    # SimSS's are those of its 256 runs (`simss`), upper bounds.
+    for name, slow, fast in (("one A100, extrapolated", 650, 950),
+                             ("16-core desktop CPU", 372, 372),
+                             ("SimSS on that CPU", 0.53, 0.68)):  # fmt: skip
+        print(f"  {name}: {total / fast / 3600:.1f} h to {total / slow / 3600:.1f} h")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -128,7 +128,8 @@ def test_a_run_resumes_and_its_analysis_finds_no_influence_of_the_pre_bias(tmp_p
     gone = next(p for p in paths if "frozen" in p.name or "frozen" in p.parent.name)
     gone.unlink()
     session = sa.run(config, tmp_path, False, 1, 2, 0)
-    assert session["chunks"] == 1 and session["curves"] == 34
+    assert session["chunks"] == 1 and session["curves"] == 34 and session["finished"]
+    assert len(list(tmp_path.glob("session_*.json"))) == 2 and not list(tmp_path.glob("*.part"))
     again = dict(np.load(gone))
     assert np.array_equal(again["converged"], first[gone]["converged"])
     # another grid (each device's own), so close and not equal
@@ -143,3 +144,30 @@ def test_a_run_resumes_and_its_analysis_finds_no_influence_of_the_pre_bias(tmp_p
         assert "frozen" not in name
         for index, _ in by_target.values():
             assert index < 1e-8
+
+
+def test_a_session_cut_short_leaves_its_commit_and_seconds(tmp_path, monkeypatch) -> None:
+    """The commit is the one at the start, also where the checkout changes during the run, and a
+    run that ends in an error has written its session, not finished."""
+    commits = iter(["at the start", "later"])
+    monkeypatch.setattr(sa, "machine", lambda gpu: {"commit": next(commits)})
+
+    def fails(*args) -> dict:
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(sa, "solve_chunk", fails)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        sa.run(sa.config_of(1, 2, 34), tmp_path, True, 1, 34, 0)
+    (file,) = tmp_path.glob("session_*.json")
+    session = sa.json.loads(file.read_text())
+    assert session["commit"] == "at the start"
+    assert not session["finished"] and session["chunks"] == 0
+
+
+def test_stage_3_covers_the_densities_where_the_indices_change() -> None:
+    """Twelve densities over stage 2's range, nine of them up to 2.5e23 m⁻³; 50 cases."""
+    densities = np.array(sa.STAGES[3]["densities"])
+    assert densities.size == 12 and (np.diff(densities) > 0).all()
+    assert (densities[0], densities[-1]) == (sa.DENSITIES_10[0], sa.DENSITIES_10[-1])
+    assert (densities <= 2.5e23).sum() == 9
+    assert len(sa.cases(sa.STAGES[3])) == 50

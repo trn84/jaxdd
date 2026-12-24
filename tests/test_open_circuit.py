@@ -100,7 +100,7 @@ def test_the_open_circuit_is_found_from_the_short_circuit(case) -> None:
     where the J-V curve is flat and Newton's step in the voltage is volts to millions of
     volts. At five light levels over four decades: found within 30 Newton steps (jaxdd 0.7.1
     wandered for up to 200 and gave up on 28 of the 230 of all of `tests/data`), the current
-    0 to 1e-9 of its scale, and at the case's own light the voltage between two of the J-V
+    0 to 1e-8 of its scale, and at the case's own light the voltage between two of the J-V
     curve from 0 V, 2 mV apart, with currents of either sign."""
     dev = build_device(read_setup(DATA / case / "simulation_setup.txt"))
     batch = prepare([dev] * len(LEVELS))
@@ -110,7 +110,9 @@ def test_the_open_circuit_is_found_from_the_short_circuit(case) -> None:
     r = solve_transient(batch, tvgs)
     assert r.converged.all(), r.iterations[:, 0]
     assert r.iterations.max() <= 30, r.iterations[:, 0]
-    assert np.max(np.abs(r.J_ext[:, 0]) / np.asarray(batch["J_scale"])) < 1e-9
+    # The differential current's round-off: 9e-10 of the scale at ten times the light on one
+    # CPU, 2e-9 on another; the integral current's is 1e-13.
+    assert np.max(np.abs(r.J_ext[:, 0]) / np.asarray(batch["J_scale"])) < 1e-8
     assert np.all(np.diff(r.V_int[:, 0]) > 0.02)  # more light, more voltage
     voc = r.V_int[3, 0]
     voltages = np.concatenate([np.arange(0.0, voc - 0.02, 0.1), [voc - 1e-3, voc + 1e-3]])

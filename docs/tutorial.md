@@ -3,8 +3,8 @@
 ## Install
 
 ```bash
-pip install "jaxdd @ git+https://github.com/trn84/jaxdd@v0.7.2"            # CPU
-pip install "jaxdd[cuda12] @ git+https://github.com/trn84/jaxdd@v0.7.2"    # an NVIDIA GPU
+pip install "jaxdd @ git+https://github.com/trn84/jaxdd@v0.7.3"            # CPU
+pip install "jaxdd[cuda12] @ git+https://github.com/trn84/jaxdd@v0.7.3"    # an NVIDIA GPU
 python -c "import jax, jaxdd; print(jaxdd.__version__, jax.devices())"
 ```
 

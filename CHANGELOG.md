@@ -7,6 +7,18 @@ the API, and says so here.
 
 ## [Unreleased]
 
+## [0.7.3] – 2026-12-24
+
+The solver is 0.7.2's: `src/` is unchanged. One test of 0.7.2 failed on another CPU.
+
+### Fixed
+
+- **`test_the_open_circuit_is_found_from_the_short_circuit`** asked for the current at the open
+  circuit it finds to be 0 within 1e-9 of its scale. The differential current of
+  `tests/data/zimt_sweep_diff_light` at ten times its light has a round-off of that size, 9e-10
+  on one CPU and 2e-9 on GitHub's, where the test of 0.7.2 failed. The bound is now 1e-8; the
+  integral current's round-off is 1e-13.
+
 ## [0.7.2] – 2026-12-24
 
 Two faults of Newton far from the solution, found on transients at the open circuit. The J-V
@@ -550,7 +562,8 @@ of devices on CPUs and NVIDIA GPUs, differentiable in the input's parameters.
   depletion zones; ZimT's `varFile` is not written. A transient is not split across several GPUs.
 - AMD GPUs: prepared for the MI50 (gfx906, JAX 0.4.31 in a ROCm image), not yet measured.
 
-[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/trn84/jaxdd/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/trn84/jaxdd/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/trn84/jaxdd/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/trn84/jaxdd/compare/v0.6.1...v0.7.0

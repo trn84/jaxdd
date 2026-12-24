@@ -434,6 +434,41 @@ normalisations to ±5 (a factor e⁵). This is SIMsalabim's limit on the potenti
 converges quadratically. The same caps (`solver.STEP_CAPS`, `ION_LOG_CAP`) hold the batched
 scan's extrapolated start.
 
+Where the internal voltage is an unknown (a transient at the open circuit or behind a series
+resistance: [the bordered system](#the-bordered-system)'s last border), its step is capped
+too, at 5 `V_T` (`batch.VINT_STEP_CAP`), but the other unknowns are then not clipped from the
+full step: they are solved again with the voltage's step held at its cap
+(`batch._bordered_solve`'s `hold`: the sweep's `X_F` and `X_U` as they are, the Schur system
+once more without the voltage's row). That is the step of the potentials, densities and
+normalisations that belongs to the voltage step taken: one Newton step of the system at that
+voltage.
+
+It matters at the first step of an open circuit, which starts from the short circuit. The
+J-V curve is flat there, so Newton's step in the voltage is the short-circuit current over
+almost no slope: 123 V for `thin_l1_light`, and with it a step of the potentials of hundreds
+of `V_T` and of the densities of factors beyond e^100. Clipped unknown by unknown (jaxdd up to
+0.7.1), that is the step of no voltage, and it left the state far from every solution. The
+iterations wandered from there, to the open circuit after up to 71 steps, or not within 200:
+which of the two, round-off decided, and so 28 of the 230 open circuits of `tests/data` at
+1e-3 to 10 times each case's light were not found. Held, the first steps are a scan up the
+J-V curve, 5 `V_T` and one Newton step at a time, until Newton's own step is within the cap,
+and then Newton to the end: 14 steps for `thin_l1_light`, 4 to 22 for all 230, the voltages
+those of 0.7.1 where it found them, within 1e-9 V. A batch takes as many steps as its slowest
+device, so one such device cost a batch 200 steps where it now costs 20.
+
+The cap is the densities', not the potential's 10 `V_T`: a voltage step moves no density's
+logarithm by more than itself in `V_T`, so the step that belongs to it stays within the other
+unknowns' caps. At 10 `V_T` it does not with mobile ions under strong light
+(`steady_1e17_thin_light` at ten times its light: 181 unknowns beyond their caps at the third
+step, and no convergence). And where the row hardly depends on the voltage, the held step
+takes the direction of the row's residual (a current below zero: more voltage), not of
+Newton's step. At 1e-3 of its light the differential current of `zimt_sweep_diff_light` has a
+slope of ±2e-11 of its scale per volt below the curve's knee, which is round-off, and Newton's
+step is ±4.5e7 V, its sign at random: the voltage walked at random (`batch.FLAT_ROW`: a slope
+below 1e-8 per volt). A slope that is no round-off keeps Newton's direction, because just
+after a held step the current is not yet that of the new voltage, and its sign alone
+misleads.
+
 ### Contacts with finite surface recombination
 
 With a finite surface recombination velocity a contact's density is no longer fixed by the
@@ -549,8 +584,8 @@ densities, and the start is the contact's potential and Fermi level everywhere.
 
 The step size is the largest of `|ΔV|/V_T`, `|Δ ln n|` and `|Δ ln p|` (each weighted by
 `dens/(dens + 1e-12·max N_c)`, so that densities far below anything that matters do not
-count; [below](#densities-below-the-floor)), and `|Δ ln C|`. A voltage is converged when any of
-these holds:
+count, unless the step takes them above that floor; [below](#densities-below-the-floor)), and
+`|Δ ln C|`. A voltage is converged when any of these holds:
 
 | Criterion | Test | In |
 |---|---|---|
@@ -638,6 +673,23 @@ Newton steps (497 against 501 through `zimt_photo_light`), and does not change w
 mobile ions. In the steady state, on 1024 devices of `validation/hard.py`,
 every voltage still converges, at 2.81 Newton steps per voltage against 2.84, the curves within
 4e-12 of their scale in the median and 1e-5 at most (the settled-current stop).
+
+A density below the floor that Newton's own step takes above it counts in full
+(`solver.density_weights`: the step before its cap, `n·(1 + δ)` above `n_floor`). Such a
+density is not one that moves no current, but one left behind. Iterations that went astray
+can leave a single point's density tens of orders below its solution, from where it climbs by
+the cap, e^5 per step, while the rest of the device, which hardly feels one point of
+hundreds, converges around it. Up to 0.7.1 Newton stopped there. With the electrons' density
+beside the cathode of `thin_l1_light` set to e^-20 m⁻³ in the converged state at 0 V, it
+reported convergence after one step, the density at e^-15 m⁻³, 60 in the logarithm from its
+solution; now it converges after 17 steps, to the solution within 5e-12. It was seen after
+open-circuit solves that had wandered ([Damping](#damping); three of 754 of a cell with tail
+states and charged traps): reported converged after 94 to 170 steps, in the one looked into
+with one point's electrons at 9e6 m⁻³ and still climbing, the open-circuit voltage up to
+0.16 mV off and the current at it 5e-4 to 2e-3 of its scale, where a solution has 1e-12. A
+density whose solution lies below the floor counts as before: the J-V curves of `tests/data`
+are those of 0.7.1 to the bit, in the same Newton steps (52 curves on both grids, 2734
+voltages).
 
 The settled current stops a voltage whose current no longer changes while the potential's last
 digits still do. Assembled by intervals ([above](#the-residual-and-the-jacobian-by-intervals))

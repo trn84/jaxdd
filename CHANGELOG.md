@@ -7,6 +7,33 @@ the API, and says so here.
 
 ## [Unreleased]
 
+Two faults of Newton far from the solution, found on transients at the open circuit. The J-V
+curves of `tests/data` are those of 0.7.1 to the bit, in the same Newton steps.
+
+### Fixed
+
+- **`solve_transient`: a steady state at the open circuit** (`oc` at `t = 0`) is found from the
+  short circuit. The J-V curve is flat there, so Newton's step in the internal voltage is tens
+  of volts (123 V for `tests/data/thin_l1_light`), and each unknown of that step was clipped on
+  its own, which left a state that solves the equations of no voltage. The iterations wandered
+  from it, to the open circuit after up to 71 Newton steps or not within 200 (`converged`
+  False, the transient after it from a wrong state); which, round-off decided: 28 of the 230
+  open circuits of `tests/data` at 1e-3 to 10 times each case's light. Now the voltage's step
+  is held to 5 `V_T` (`batch.VINT_STEP_CAP`) and the other unknowns take the step that belongs
+  to the held one (`batch._bordered_solve`'s `hold`); where the current's slope in the voltage
+  is round-off (`batch.FLAT_ROW`), the held step takes the direction the current's sign
+  gives. All 230 are found, in 4 to 22 steps. A batch takes as many steps as its slowest
+  device: a batch with one such device took 200 where it now takes 20. A step within the cap
+  is the step it was; converged voltages are those of 0.7.1 within 1e-9 V
+  ([docs/solver.md](docs/solver.md), "Damping").
+- **Newton no longer stops with a density left below the floor.** A density below 1e-12 of the
+  largest `N_c` does not count for convergence. One left tens of orders below its solution by
+  iterations that went astray climbs back by e^5 per step, and Newton stopped while it was on
+  its way: `converged` True, the state a solution but for that point. Seen after open-circuit
+  solves that had wandered, the voltage up to 0.16 mV off. A density now counts where
+  Newton's own step takes it above the floor (`solver.density_weights`), in both solvers
+  ([docs/solver.md](docs/solver.md), "Densities below the floor").
+
 ## [0.7.1] – 2026-12-23
 
 The solver is 0.7.0's but for the fix below: every input of `tests/data` gives the same device to

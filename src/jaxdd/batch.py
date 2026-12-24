@@ -70,6 +70,7 @@ from jaxdd.solver import (
     _with_contacts,
     bernoulli,
     density_steps,
+    density_weights,
     step_caps,
 )
 from jaxdd.statistics import excess
@@ -86,6 +87,16 @@ CURRENT_STEP_CAP = 1e-3
 #: before) the error left is about the step squared, so Newton stops there.
 QUADRATIC_TOL = 1e-5
 QUADRATIC_RATIO = 1e-2
+#: The internal voltage's largest change in one Newton step where it is an unknown (V_T): the
+#: densities' cap. A voltage step moves no density's logarithm by more than itself in V_T, so
+#: the step of the other unknowns that belongs to it stays within their own caps; at the
+#: potential's 10 V_T it does not, with mobile ions under strong light.
+VINT_STEP_CAP = STEP_CAPS[1]
+#: The internal voltage's row hardly depends on the voltage where its residual changes by less
+#: than this per volt (the current in its scale): a slope that small is round-off (seen: ±2e-11
+#: to ±2e-10 at 1e-3 of a cell's light, the sign at random), and a step held to the cap then
+#: takes the residual's direction, not Newton's (`_bordered_solve`).
+FLAT_ROW = 1e-8
 #: Two voltages closer than this (V) are one: the scan does not extrapolate from them.
 SAME_VOLTAGE = 1e-9
 
@@ -612,14 +623,28 @@ def _system_vint(y, logs, d, s, ion, target, g_frac, B):
     )  # fmt: skip
 
 
-def _bordered_solve(blocks, r, rg):
+def _bordered_solve(blocks, r, rg, hold=None):
     """`[[T, U], [Wᵀ, D]]·(x, z) = (r, rg)` (`_system`'s blocks): the block sweep on 1 + K
-    right-hand sides and a K×K Schur complement (Sherman–Morrison–Woodbury, docs/solver.md)."""
+    right-hand sides and a K×K Schur complement (Sherman–Morrison–Woodbury, docs/solver.md).
+    `hold`: the most the last of `z` may be (the internal voltage's step, `_newton_loop`); where
+    the solution has more, `z`'s last is held there and `x` and the rest of `z` solve their
+    own rows with it: the step that belongs to the held one, by the same sweep. The held step
+    has the solution's sign, but where the row hardly depends on its unknown (its right-hand
+    side below `FLAT_ROW` of the solution's last: a J-V curve's flat part at low light, the
+    slope round-off and the solution's sign with it) the sign of the row's right-hand side
+    `rg[-1]`: the row's residual rises with its unknown (more voltage, more current)."""
     A, Bb, C, U, W, D = blocks
     X = block_sweep(A, Bb, C, jnp.concatenate([r[..., None], U], axis=-1))
     XF, XU = X[..., 0], X[..., 1:]
     schur = D - jnp.einsum("irk,irl->kl", W, XU)
-    z = jnp.linalg.solve(schur, rg - jnp.einsum("irk,ir->k", W, XF))
+    rhs = rg - jnp.einsum("irk,ir->k", W, XF)
+    z = jnp.linalg.solve(schur, rhs)
+    if hold is not None:
+        flat = jnp.abs(rg[-1]) < FLAT_ROW * jnp.abs(z[-1])
+        towards = jnp.where(flat, jnp.sign(rg[-1]), jnp.sign(z[-1]))
+        last = jnp.where(jnp.abs(z[-1]) > hold, towards * hold, z[-1])
+        rest = jnp.linalg.solve(schur[:-1, :-1], rhs[:-1] - schur[:-1, -1] * last)
+        z = jnp.where(last == z[-1], z, jnp.concatenate([rest, last[None]]))
     return XF - XU @ z, z
 
 
@@ -760,9 +785,12 @@ def _tangent(B, vint, valid, y, logs, params, params_dot):
 def _newton_loop(y, logs, d, s, ion, Vint, g_frac, B, tol, max_iter, strict, vint=False,
                  branch0=None, skip=None):  # fmt: skip
     """Newton's iterations of `_newton_solve`. With `vint` the internal voltage the last of
-    `logs`, its step held to the potential's cap; the current's settling is then no stop (the
-    voltage's last digits are what the open circuit wants). `branch0`: the contacts' branches
-    to start from, else those at the start."""
+    `logs`, its step held to `VINT_STEP_CAP` and the other unknowns' step the one that belongs
+    to the held one (`_bordered_solve`'s `hold`: clipped on its own, the voltage's step leaves
+    the others one computed for another voltage, tens of volts away at the short circuit
+    under light, and the iterations wander, docs/solver.md "Damping"); the current's settling
+    is then no stop (the voltage's last digits are what the open circuit wants). `branch0`:
+    the contacts' branches to start from, else those at the start."""
     Vt = d["Vt"]
 
     def bounds_of(logs):
@@ -779,23 +807,21 @@ def _newton_loop(y, logs, d, s, ion, Vint, g_frac, B, tol, max_iter, strict, vin
     def step(y, logs, branch):
         if vint:
             F, g, blocks = _system_vint(y, logs, d, held(branch), ion, Vint, g_frac, B)
+            delta, d_logs = _bordered_solve(blocks, -F, -g, hold=VINT_STEP_CAP * Vt)
         else:
             F, g, blocks = _system(y, logs, bounds_of(logs), held(branch), ion, Vt, g_frac, B)
-        delta, d_logs = _bordered_solve(blocks, -F, -g)
+            delta, d_logs = _bordered_solve(blocks, -F, -g)
         caps = _caps(Vt, y.shape[-1])
         stepv = density_steps(y, delta, jnp.clip(delta, -caps, caps), s["n_floor"])
         if vint:
-            d_logs = jnp.concatenate([
-                jnp.clip(d_logs[:-1], -ION_LOG_CAP, ION_LOG_CAP),
-                jnp.clip(d_logs[-1:], -STEP_CAPS[0] * Vt, STEP_CAPS[0] * Vt),
-            ])  # fmt: skip
+            d_logs = jnp.concatenate([jnp.clip(d_logs[:-1], -ION_LOG_CAP, ION_LOG_CAP),
+                                      d_logs[-1:]])  # fmt: skip
             log_size = jnp.maximum(jnp.max(jnp.abs(d_logs[:-1])), jnp.abs(d_logs[-1]) / Vt)
         else:
             d_logs = jnp.clip(d_logs, -ION_LOG_CAP, ION_LOG_CAP)
             log_size = jnp.max(jnp.abs(d_logs))
         new = y + stepv
-        dens = jnp.exp(new[:, 1:])
-        weight = dens / (dens + s["n_floor"][:, None])
+        weight = density_weights(y, delta, new, s["n_floor"])
         size = jnp.maximum(
             jnp.maximum(
                 jnp.max(jnp.abs(stepv[:, 0])) / Vt, jnp.max(jnp.abs(stepv[:, 1:]) * weight)

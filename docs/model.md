@@ -818,11 +818,13 @@ voltage at which `Jext = Jint + Vint/R_shunt` is 0, with a series resistance the
 Newton solve (`batch._system_vint`): its column, the rows' and the ion constraints' derivatives
 in it (through the contacts' potentials), and its row (`batch._vint_row`: `Jext` over the
 device's current scale, or the voltage balance in `V_T`), dense in the grid like the ions'
-constraints, one more border solved by the same Schur complement. Its step is held to the
-potential's cap (10 `V_T`), and the current's settling is no stop there, since the voltage's
-last digits are the result. Where one device of a batch needs it every device takes the row,
-the others' `Vint = Vext`. The first step at an open circuit starts from 0 V, as ZimT
-brackets from it (13 Newton steps to `Voc` for `thin_l1_light`), each step after it from the
+constraints, one more border solved by the same Schur complement. Its step is held to 5
+`V_T`, the densities' cap, and the other unknowns then take the step that belongs to the held
+one ([solver.md](solver.md), "Damping"); the current's settling is no stop there, since the
+voltage's last digits are the result. Where one device of a batch needs it every device takes
+the row, the others' `Vint = Vext`. The first step at an open circuit starts from 0 V, as ZimT
+brackets from it (14 Newton steps to `Voc` for `thin_l1_light`: up the J-V curve 5 `V_T` at a
+time, then Newton's own steps), each step after it from the
 last voltage extrapolated as the state is; with a series resistance from `Vext` less the last
 current's drop. `solve_transient` returns `Vint` and `Vext = Vint + Jext·R_series` per step.
 

@@ -88,6 +88,25 @@ def density_steps(y, delta, step, n_floor):
     return jnp.concatenate([step[:, :1], jnp.where(below, in_n, step[:, 1:3]), step[:, 3:]], -1)
 
 
+def density_weights(y, delta, new, n_floor):
+    """What each density's step counts in Newton's step size, per point: `n/(n + n_floor)` of
+    the density after the step (`new`), so that one far below any that matters does not count
+    (its logarithm is round-off at the end); and 1 where a carrier's density below `n_floor`
+    is on its way above it, by Newton's own step `δ` before its cap (`delta`, the relative step
+    in `n`: `n·(1 + δ)` above `n_floor`). Such a density is not what the floor leaves out. Left
+    far below its solution by iterations that went astray, it climbs by the cap, e^5 per step;
+    the rest hardly feels one point's density and converges around it, and without this the
+    iterations stop with it anywhere, the state a solution but for that point
+    (docs/solver.md, "Densities below the floor")."""
+    dens = jnp.exp(new[:, 1:])
+    weight = dens / (dens + n_floor[:, None])
+    ln_floor = jnp.log(n_floor)[:, None]
+    d = delta[:, 1:3]
+    up = d > 0
+    rising = (y[:, 1:3] < ln_floor) & up & (y[:, 1:3] + jnp.log1p(jnp.where(up, d, 0.0)) > ln_floor)
+    return jnp.concatenate([jnp.where(rising, 1.0, weight[:, :2]), weight[:, 2:]], -1)
+
+
 #: Below |x| < this, `B(x)` by its series: the full expression is 0/0 at 0.
 _SERIES_BELOW = 1e-2
 
@@ -1606,8 +1625,7 @@ def _newton_step(y, logs, bounds, s, ion, Vt, g_frac, bernoulli_name="exact"):
     new = y + step
     # Converged by the potential in V_T and the densities relatively — a density far below any
     # that matters (n_floor) is weighted out: its logarithm is round-off at the end.
-    dens = jnp.exp(new[:, 1:])
-    weight = dens / (dens + s["n_floor"][:, None])
+    weight = density_weights(y, delta, new, s["n_floor"])
     size = jnp.maximum(
         jnp.maximum(jnp.max(jnp.abs(step[:, 0])) / Vt, jnp.max(jnp.abs(step[:, 1:]) * weight)),
         jnp.max(jnp.abs(d_logs)),

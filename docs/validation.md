@@ -167,7 +167,7 @@ so that the solver is never the larger error in what is computed from it.
   an unknown of each step's Newton solve, against ZimT 5.36 at `tolPois = tolDens = tolVint =
   1e-12`: the photovoltage of `thin_l1_light` at the open circuit through a pulse of 1.2 suns
   over 1 µs and 1 ms after it at 1 sun (`tests/data/zimt_tpv_light`, 151 steps, 1.0283 V to
-  1.0368 V) within 7.4e-12 V, at 1.8 Newton steps per time step (13 for the first, from 0 V);
+  1.0368 V) within 7.4e-12 V, at 1.8 Newton steps per time step (14 for the first, from 0 V);
   `resist_light` (`R_series = 2e-4`, `R_shunt = 0.3` Ω m²) swept to 1.2 V and back in 2 × 100 ns
   (`zimt_rseries_sweep_light`, `Vint` up to 0.65 V from `Vext`): `Jext` within 1.3e-10 of
   ZimT's scale and `Vint` within 4.1e-11 V, at 2.7 Newton steps per time step, where ZimT runs
@@ -886,6 +886,10 @@ runner over an hour. The main ones:
 | `test_the_ions_blocks_in_time_are_autodiff` | `_assemble_ions`' 5×5 blocks and slot columns against `jax.jacfwd`, over a step and in the steady state |
 | `test_photovoltage_at_open_circuit_reproduces_zimt` | the photovoltage at the open circuit through a light pulse, `Vint` to 1e-10 V of ZimT's |
 | `test_open_circuit_in_the_steady_state_is_simss_voc` | `oc` at `t = 0` against SimSS's `Voc` (`tests/data/thin_l1_voc_light`), to 1e-10 V |
+| `test_the_open_circuit_is_found_from_the_short_circuit` | `oc` at `t = 0` at 1e-3 to 10 times the light of a case with field-dependent mobilities, one with mobile ions and one with the differential current: within 30 Newton steps, the current 0, the voltage between two of the J-V curve |
+| `test_a_held_voltage_step_takes_the_other_unknowns_with_it` | the internal voltage's step held to its cap: every other row of the bordered system solved with it there |
+| `test_a_held_step_on_a_flat_row_takes_the_residuals_direction` | a row whose slope is round-off: the held step by the residual's sign, whatever the slope's |
+| `test_newton_does_not_stop_with_a_density_left_below_the_floor` | a converged state with one density set to e^-20 m⁻³: both solvers' step size counts it, and Newton returns to the solution |
 | `test_series_resistance_in_time_reproduces_zimt` | a sweep with series resistance and shunt: `Jext` to 1e-9 of ZimT's scale, `Vint` to 1e-9 V |
 | `test_series_resistance_beside_given_voltages_and_ions_in_a_batch` | the internal voltage's row in a batch with a device whose voltage is given and one with mobile ions |
 | `test_zimt_steady_states_reproduce_zimt` | a ZimT input read and built, its steady states (`tests/data/zimt_steady_light`) to 1e-9 of ZimT's scale |

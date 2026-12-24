@@ -7,6 +7,8 @@ the API, and says so here.
 
 ## [Unreleased]
 
+## [0.7.2] – 2026-12-24
+
 Two faults of Newton far from the solution, found on transients at the open circuit. The J-V
 curves of `tests/data` are those of 0.7.1 to the bit, in the same Newton steps.
 
@@ -548,7 +550,8 @@ of devices on CPUs and NVIDIA GPUs, differentiable in the input's parameters.
   depletion zones; ZimT's `varFile` is not written. A transient is not split across several GPUs.
 - AMD GPUs: prepared for the MI50 (gfx906, JAX 0.4.31 in a ROCm image), not yet measured.
 
-[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/trn84/jaxdd/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/trn84/jaxdd/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/trn84/jaxdd/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/trn84/jaxdd/compare/v0.6.0...v0.6.1

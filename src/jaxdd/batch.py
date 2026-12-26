@@ -623,6 +623,16 @@ def _system_vint(y, logs, d, s, ion, target, g_frac, B):
     )  # fmt: skip
 
 
+def _border_product(W, X):
+    """`Wᵀ·X`: `W` points × unknowns × K, `X` points × unknowns, with or without columns. On a
+    GPU as a sum: the `einsum` under `vmap` becomes a batched matrix product of its BLAS, slower
+    than XLA's own reduction (docs/solver.md, "The bordered system"). On a CPU the `einsum`,
+    there the faster of the two."""
+    if jax.devices()[0].platform == "cpu":
+        return jnp.einsum("irk,ir...->k...", W, X)
+    return jnp.sum(W.reshape(W.shape + (1,) * (X.ndim - 2)) * X[:, :, None], axis=(0, 1))
+
+
 def _bordered_solve(blocks, r, rg, hold=None):
     """`[[T, U], [Wᵀ, D]]·(x, z) = (r, rg)` (`_system`'s blocks): the block sweep on 1 + K
     right-hand sides and a K×K Schur complement (Sherman–Morrison–Woodbury, docs/solver.md).
@@ -636,8 +646,8 @@ def _bordered_solve(blocks, r, rg, hold=None):
     A, Bb, C, U, W, D = blocks
     X = block_sweep(A, Bb, C, jnp.concatenate([r[..., None], U], axis=-1))
     XF, XU = X[..., 0], X[..., 1:]
-    schur = D - jnp.einsum("irk,irl->kl", W, XU)
-    rhs = rg - jnp.einsum("irk,ir->k", W, XF)
+    schur = D - _border_product(W, XU)
+    rhs = rg - _border_product(W, XF)
     z = jnp.linalg.solve(schur, rhs)
     if hold is not None:
         flat = jnp.abs(rg[-1]) < FLAT_ROW * jnp.abs(z[-1])

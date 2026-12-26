@@ -7,6 +7,14 @@ the API, and says so here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster on a GPU**: the two small products of the bordered system (`Wᵀ·X_U`, `Wᵀ·X_F`) are
+  sums there, not batched matrix products of the GPU's BLAS (`batch._border_product`,
+  docs/solver.md, "The bordered system"). On an RTX 4070 Ti SUPER `validation/bench.py`'s J-V
+  curves run 11 % faster, `validation/transient_bench.py`'s transients 1 to 6 %; the results
+  agree to round-off (1e-9 of the current scale). On a CPU nothing changes, to the bit.
+
 ## [0.7.3] – 2026-12-24
 
 The solver is 0.7.2's: `src/` is unchanged. One test of 0.7.2 failed on another CPU.

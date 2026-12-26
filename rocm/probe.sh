@@ -22,7 +22,7 @@ echo "gfx906 agents: $CARDS"
 $PY -c 'import jax; print(jax.default_backend(), jax.devices())'
 
 say "install jaxdd (no dependencies: the image's JAX and numpy stay)"
-$PY -m pip install -q --no-deps -e . && $PY -m pip install -q pytest
+$PY -m pip install -q --no-deps -e . && $PY -m pip install -q pytest "pytest-xdist[psutil]"
 
 say "smoke: jit, float64, one jaxdd batch on the GPU"
 $PY - <<'EOF'
@@ -50,7 +50,8 @@ print(f"8 runs with compilation: {time.perf_counter() - start:.1f} s, converged 
 EOF
 
 say "tests on the GPU"
-$PY -m pytest -q -p no:cacheprovider tests 2>&1 | tail -5
+# In one process (-n 0) on the one GPU; tests/conftest.py needs pytest-xdist all the same.
+JAXDD_TEST_CLEAR_CACHES=1 $PY -m pytest -q -n 0 -p no:cacheprovider tests 2>&1 | tail -15
 
 say "every card alone (the same 8 runs)"
 for i in $(seq 0 $((CARDS > 0 ? CARDS - 1 : 0))); do

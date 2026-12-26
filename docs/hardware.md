@@ -147,7 +147,8 @@ STEPS=all benchmarks/apptainer.sh                # every step of a full measurem
 ```
 
 `STEPS=all` adds the bounded ions on the hard workload (`steric`: `hard.py` with 1.21e28, 2e27
-and 1e26 m⁻³ of sites, `STERIC_ARGS`) and the transients (`transient`). `STEPS=sample` runs
+and 1e26 m⁻³ of sites, `STERIC_ARGS`) and the transients (`transient`). `STEPS=ab` times this
+version against another one (`AB_BASE`, `AB_ARGS`; about 20 min on an A100). `STEPS=sample` runs
 `validation/sample_measured.py` on the three measured samples (`SAMPLES`, `SAMPLE_ARGS`; 4.2 h on
 an A100-SXM4-40GB at the default 128 walkers × 3000 steps), `STEPS=trpl` the TRPL posterior
 (`TRPL_ARGS`, `TRPL_SEEDS`), each chain saved to `benchmarks/samples/` as it goes and resumed by

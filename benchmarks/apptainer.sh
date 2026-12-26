@@ -61,6 +61,11 @@
 #              transients per second with traps (3×3), with mobile ions (5×5) and at the open
 #              circuit, the Newton steps per time step and one Newton step's cost; not in the
 #              default steps (about 10 min on an A100)
+#   ab         validation/ab.py: the version AB_BASE (a tag or commit, default v0.7.3) against
+#              this one on one GPU, in turns, each in a process of its own: J-V curves and
+#              transients per second and the currents' largest difference; AB_ARGS, the rounds,
+#              batch sizes and seconds (default "2 16384,4096 10"); not in the default steps:
+#                STEPS=ab benchmarks/apptainer.sh
 #   sample     validation/sample_measured.py on each of SAMPLES (default "02Cl 06Cl 01Cl"), with
 #              SAMPLE_ARGS (default "--walkers 128 --steps 3000"): a posterior of the measured
 #              cells' parameters; each chain to benchmarks/samples/chain_<sample>.npz, saved every
@@ -88,12 +93,12 @@
 #              Before the chains, the best fit once (trpl_sample.py --fit-only).
 #
 # STEPS=all runs every step of a full measurement: info tests breakdown bench hard steric slots
-# transient run (about 40 min on an A100; not tiers, gpus, grid, chunk, sample, trpl).
+# transient run (about 40 min on an A100; not tiers, gpus, grid, chunk, ab, sample, trpl).
 #
-# Settings (environment): STEPS; TIERS_ARGS; CHUNK, the batch file of the chunk step; SAMPLES and SAMPLE_ARGS
-# for the sample step; TRPL_SEEDS, TRPL_ARGS and TRPL_MEM for the trpl step; UPLOAD, a public
-# share link of a Nextcloud or ownCloud folder with upload rights (https://HOST/s/TOKEN): the log
-# (as jaxdd-apptainer.log),
+# Settings (environment): STEPS; TIERS_ARGS; CHUNK, the batch file of the chunk step; AB_BASE and
+# AB_ARGS for the ab step; SAMPLES and SAMPLE_ARGS for the sample step; TRPL_SEEDS, TRPL_ARGS and
+# TRPL_MEM for the trpl step; UPLOAD, a public share link of a Nextcloud or ownCloud folder with
+# upload rights (https://HOST/s/TOKEN): the log (as jaxdd-apptainer.log),
 # the chains of the sample and trpl steps, and the TRPL fits and summaries (validation/trpl_*.json)
 # are uploaded to it every UPLOAD_EVERY seconds
 # (default 600) while the run lives, and once at its end; LABEL, the machine's name in the plot
@@ -218,6 +223,10 @@ if [ "${1:-}" = "--inside" ]; then
                 # shellcheck disable=SC2086
                 "$py" validation/transient_bench.py ${TRANSIENT_ARGS:-16384 4096}
                 ;;
+            ab)
+                # shellcheck disable=SC2086
+                "$py" validation/ab.py benchmarks/ab_base/src ${AB_ARGS:-2 16384,4096 10}
+                ;;
             sample)
                 mkdir -p benchmarks/samples
                 for s in ${SAMPLES:-02Cl 06Cl 01Cl}; do
@@ -314,9 +323,18 @@ export APPTAINERENV_STEPS="$STEPS" APPTAINERENV_LABEL="$LABEL" APPTAINERENV_JAXD
 [ -n "${GRID_ARGS:-}" ] && export APPTAINERENV_GRID_ARGS="$GRID_ARGS"
 [ -n "${TIERS_ARGS:-}" ] && export APPTAINERENV_TIERS_ARGS="$TIERS_ARGS"
 [ -n "${TRANSIENT_ARGS:-}" ] && export APPTAINERENV_TRANSIENT_ARGS="$TRANSIENT_ARGS"
+[ -n "${AB_ARGS:-}" ] && export APPTAINERENV_AB_ARGS="$AB_ARGS"
 [ -n "${TRPL_SEEDS:-}" ] && export APPTAINERENV_TRPL_SEEDS="$TRPL_SEEDS"
 [ -n "${TRPL_ARGS:-}" ] && export APPTAINERENV_TRPL_ARGS="$TRPL_ARGS"
 [ -n "${TRPL_MEM:-}" ] && export APPTAINERENV_TRPL_MEM="$TRPL_MEM"
+if [[ " $STEPS " == *" ab "* ]]; then  # the base version's src, for the container
+    AB_BASE="${AB_BASE:-v0.7.3}"
+    git rev-parse -q --verify "$AB_BASE^{commit}" > /dev/null || git fetch -q --tags origin
+    rm -rf benchmarks/ab_base
+    mkdir -p benchmarks/ab_base
+    git archive "$AB_BASE" src | tar -x -C benchmarks/ab_base
+    echo "ab: $AB_BASE ($(git rev-parse --short "$AB_BASE^{commit}")) against $COMMIT" | tee -a "$LOG"
+fi
 if [[ " $STEPS " == *" chunk "* ]]; then
     [ -f "${CHUNK:-}" ] || { echo "the chunk step needs CHUNK=<batch file>"; exit 1; }
     export APPTAINERENV_CHUNK="$(realpath "$CHUNK")"

@@ -332,8 +332,8 @@ code runs either way, which matters for a batch that mixes devices with and with
 The two products with `Wᵀ` are small (K×K and K from `3·NP` terms), but not cheap as matrix
 products: under `vmap` an `einsum` becomes a batched `gemm` of the GPU's BLAS, slower than the
 same sum as XLA's own reduction. `batch._border_product` therefore sums on a GPU: `bench.py`'s
-devices run 11 % faster on an RTX 4070 Ti SUPER at batch 4096 and 16 384. On a CPU core that sum
-is 15 % slower than the `einsum`, which stays there.
+devices run 11 % faster on an RTX 4070 Ti SUPER at batch 4096 and 16 384, 3 and 5 % on an A100. On
+a CPU core that sum is 15 % slower than the `einsum`, which stays there.
 More regions cost little: with two per species (K = 4, nine right-hand sides instead of five) a
 Newton step of 4096 devices on an A100-SXM4-40GB takes 1.11× one with one per species through
 the sweep kernel (13.2 against 11.9 ms; 1.29× through the scan), the kernel's curves the scan's

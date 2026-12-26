@@ -920,6 +920,7 @@ as arguments. SimSS itself is built by [`simss/`](../simss/README.md).
 | `validation/batch_vs_single.py CASE_DIR …` | the batched solver against the one-device solver and SimSS |
 | `validation/shortcuts.py CASE_DIR …` or `--tier TIER [N]` | the batched solver with its shortcuts against `strict=True`, on case directories or on a set of `tiers.py` |
 | `validation/bench.py [N] [batch]` | curves per second ([hardware.md](hardware.md)) |
+| `validation/ab.py BASE_SRC [ROUNDS] [BATCHES] [SECONDS]` | another version's `src` against this one on one GPU, in turns: J-V curves and transients per second, the largest difference of the currents |
 | `validation/breakdown.py [batch]` | one Newton step's time, part by part |
 | `validation/hard.py [N] [batch] [N_max]` | a hard workload, frozen ions over a wide range ([batching.md](batching.md)); with `N_max` the ions bounded by their sites, against Boltzmann's |
 | `validation/tiers.py [N] [batch] [grid] [tiers]` | three sets of devices by difficulty, easy (`bench.py`'s), medium and hard (`hard.py`'s, the medium one over narrower ranges): per set curves per second in two passes and in one, and the Newton steps needed and paid; `grid` `simss` for the devices SimSS solves; `tiers` the sets to run (on a 16 GB card a batch of 16384 fits set by set, one process each) |

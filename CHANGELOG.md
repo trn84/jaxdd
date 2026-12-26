@@ -14,14 +14,19 @@ the API, and says so here.
   docs/hardware.md, "AMD Instinct MI50"), and a batch's block sweep runs there in one HIP kernel,
   once `rocm/build.sh` has compiled it (`JAXDD_SWEEP=hip`). One card capped at 100 W runs 647
   J-V curves/s, 526 without the kernel. Without the variable nothing changes, on any device.
+- **Two versions side by side**: `validation/ab.py` times another version's `src` against this one
+  on one GPU, in turns, and compares their currents; `STEPS=ab benchmarks/apptainer.sh` runs it on
+  a cluster.
 
 ### Changed
 
 - **Faster on a GPU**: the two small products of the bordered system (`Wᵀ·X_U`, `Wᵀ·X_F`) are
   sums there, not batched matrix products of the GPU's BLAS (`batch._border_product`,
   docs/solver.md, "The bordered system"). On an RTX 4070 Ti SUPER `validation/bench.py`'s J-V
-  curves run 11 % faster, `validation/transient_bench.py`'s transients 1 to 6 %; the results
-  agree to round-off (1e-9 of the current scale). On a CPU nothing changes, to the bit.
+  curves run 11 % faster, `validation/transient_bench.py`'s transients 1 to 6 %. On an A100 SXM4
+  (40 GB), 0.7.3 against this version (`validation/ab.py`): J-V curves 5 % faster at batch 16 384
+  (2895 against 2754 per second) and 3 % at 4096, transients 1 %. The results agree to round-off
+  (1e-9 of the current scale). On a CPU nothing changes, to the bit.
 
 ### Fixed
 

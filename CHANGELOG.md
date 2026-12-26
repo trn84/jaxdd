@@ -7,6 +7,11 @@ the API, and says so here.
 
 ## [Unreleased]
 
+## [0.8.0] – 2026-12-26
+
+Faster J-V curves on a GPU, AMD's MI50, and a fix of the convergence at a blocking contact beside
+an ohmic one. The API is that of 0.7.3.
+
 ### Added
 
 - **AMD MI50 (gfx906)**: `JAXDD_ROCM=1` works around the faults of JAX 0.4.31's ROCm image on
@@ -594,7 +599,8 @@ of devices on CPUs and NVIDIA GPUs, differentiable in the input's parameters.
   depletion zones; ZimT's `varFile` is not written. A transient is not split across several GPUs.
 - AMD GPUs: prepared for the MI50 (gfx906, JAX 0.4.31 in a ROCm image), not yet measured.
 
-[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/trn84/jaxdd/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/trn84/jaxdd/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/trn84/jaxdd/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/trn84/jaxdd/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/trn84/jaxdd/compare/v0.7.0...v0.7.1

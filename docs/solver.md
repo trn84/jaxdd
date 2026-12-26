@@ -504,9 +504,12 @@ its scale off. So each contact's branch is held: chosen from the start of each v
 through the iterations, and changed only once the step is below `BRANCH_FLIP_SIZE` (1e-3) or
 converged, where it is checked against the solution; after a change the convergence history
 starts anew (`solve_jv` and the batch's `_newton_loop`). A voltage is converged only where every
-contact's branch holds at its solution. On `surface_light` every voltage converges in at most 18
-steps. Where the two branches give the same density to `BRANCH_TIE` (1e-13 in `ln n`, round-off), as at
-equilibrium, the branch held stays, and a first choice takes equilibrium. Decided by the sign of
+contact's branch holds at its solution. Only a carrier of finite `S` has a branch: with infinite
+recombination its density is `n_eq` in either, and where no current flows the comparison there
+shows round-off, at every other step another one, and each change would start the convergence
+anew. On `surface_light` every voltage converges in at most 18 steps. Where the two branches give
+the same density to `BRANCH_TIE` (1e-13 in `ln n`, round-off), as at equilibrium, the branch held
+stays, and a first choice takes equilibrium. Decided by the sign of
 a round-off difference instead, the branch would flip at every check, each flip starting the
 convergence anew, and at `S` = 0 the blocked carrier would float (behind a barrier only
 recombination fixes its density): a stack with a blocking contact would not converge even in the
@@ -645,7 +648,7 @@ model of the device anyway. Such a voltage stays not converged.
 
 With Fermi–Dirac's statistics (`statistics="fermi-dirac"`, docs/model.md) the density stays
 below the band's: on SIMsalabim's grid (`grid="simss"`) that stack converges at every voltage to
-−0.5 V (in 5–70 Newton steps from 0 V in 0.05 V steps), the holes there 0.2 eV within the band.
+−0.5 V (in 5–16 Newton steps from 0 V in 0.05 V steps), the holes there 0.2 eV within the band.
 On the graded grid with 1 pm intervals at the contacts (26 pm on SIMsalabim's) Newton stalls
 beyond −0.2 V at a floor of 1e-3 to 1e-2 in the bulk's potential, above `NOISE_FLOOR_CAP`: the
 round-off grows as `L/h`. With another statistics than Boltzmann's the graded grid therefore
@@ -653,8 +656,8 @@ starts its spacing at a contact from the contact layer's Debye length at its ban
 states, `√(ε·V_T/(q·N_c))` (`device._contact_d0`; 0.3 and 0.7 nm on that stack), the shortest
 length an accumulation bounded by `N_c` varies on. Every voltage to −0.5 V then converges, in
 both solvers (`tests/test_free_surface.py`); with a `d0` of 30 pm those to −0.35 V, of 3 pm those
-to −0.25 V. With Blakemore's the single solver converges to −0.35 V and the batch to −0.25 V
-(on SIMsalabim's grid most voltages to −0.4 V): its density approaches `N_c/0.27`, where its
+to −0.25 V. With Blakemore's, scanned from 0 V, the single solver converges to −0.35 V and the batch to −0.4 V
+(on SIMsalabim's grid both to −0.3 V): its density approaches `N_c/0.27`, where its
 excess potential is singular. Boltzmann's grid is unchanged, its accumulation unbounded.
 A device whose contacts block both carriers at both ends (`S` = 0 for all four) exchanges no
 carrier with either, and its equilibrium with a degenerate layer does not converge on the coarser

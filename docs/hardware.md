@@ -230,10 +230,7 @@ second time, not the solver.
 
 One MI50 capped at 100 W runs `validation/bench.py`'s devices at 647 curves/s at batch 8192 (526
 with the scan), four cards at 2630 together, each its own process; the curves agree with a CPU's
-to 2e-11 of the current scale. All tests pass but one,
-`test_a_blocking_contact_with_fermi_dirac_converges_to_minus_half_a_volt`: at −0.25 V its current
-is round-off, the Newton steps it takes range from 7 to 130 between machines, and on the MI50 200
-are not enough.
+to 2e-11 of the current scale, and the tests pass on the card.
 
 The cards have no fan of their own. In a case whose fans do not follow the cards' temperature,
 cap their power (`rocm-smi --setpoweroverdrive`) and watch the junction's under load: at 100 W four

@@ -23,6 +23,17 @@ the API, and says so here.
   curves run 11 % faster, `validation/transient_bench.py`'s transients 1 to 6 %; the results
   agree to round-off (1e-9 of the current scale). On a CPU nothing changes, to the bit.
 
+### Fixed
+
+- **A blocking contact beside an ohmic one**: a carrier with infinite surface recombination has no
+  choice between extraction and injection, but the check for it ran there too, on round-off where
+  no current flows, and each change started the test for convergence anew. In
+  `tests/test_free_surface.py`'s stack in the dark `solve_jv` took 7 to 130 Newton steps per
+  voltage, a different number on every machine, and on an AMD GPU one voltage did not converge in
+  200; it takes 6 to 16 now, the same on a CPU and a GPU (`solver._contact_branch`, docs/solver.md,
+  "Contacts with finite surface recombination"). A batch without a finite `S` is unchanged, to the
+  bit.
+
 ## [0.7.3] – 2026-12-24
 
 The solver is 0.7.2's: `src/` is unchanged. One test of 0.7.2 failed on another CPU.

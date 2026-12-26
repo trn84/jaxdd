@@ -557,11 +557,17 @@ def _robin(first, last, z0, zN, s, Vt, B):
 def _contact_branch(full, s, Vt, B, held=None):
     """1 for each contact whose carrier is extracted at `full` (the condition's density above
     equilibrium by more than `BRANCH_TIE`), else 0: the branch `_contact_ends` takes there.
-    Within `BRANCH_TIE` of equilibrium the branch `held`, or without one equilibrium."""
+    Within `BRANCH_TIE` of equilibrium the branch `held`, or without one equilibrium. A carrier
+    without the choice (infinite recombination, or the condition in both directions) has 0: its
+    density does not depend on the branch, and where no current flows the sign of `robin - eq`
+    there is round-off, whose changes would start Newton's convergence anew."""
     robin, eq = _robin(full[1], full[-2], full[0], full[-1], s, Vt, B)
     gap = robin - eq
     new = (gap > BRANCH_TIE).astype(robin.dtype)
-    return new if held is None else jnp.where(jnp.abs(gap) <= BRANCH_TIE, held, new)
+    if held is not None:
+        new = jnp.where(jnp.abs(gap) <= BRANCH_TIE, held, new)
+    ct = s["ct"]
+    return jnp.where((ct["S"] >= 0) & (ct["both"] <= 0), new, 0.0)
 
 
 def _contact_ends(first, last, z0, zN, s, Vt, B):

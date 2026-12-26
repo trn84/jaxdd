@@ -178,14 +178,18 @@ def test_a_blocking_contact_with_fermi_dirac_converges_to_minus_half_a_volt() ->
     then starts from the contact layer's Debye length at `N_c` (`device._contact_d0`, 0.3 and
     0.7 nm here, where it was 1 pm): every voltage to −0.5 V converges, in both solvers (on the
     1 pm intervals only those to −0.25 V, the step's round-off `L/h` times larger; docs/solver.md,
-    "A floor above 1e-6")."""
+    "A floor above 1e-6"). In few steps, on every machine: the left contact, of infinite
+    recombination, has no branch whose changes at round-off would start the convergence anew
+    (it took 7 to 130 steps, and more than 200 on one GPU)."""
     d = build_device(stack_setup([HTL, {}], W_L=5.0, W_R=5.4, S=(-1, -1, 0, 0), G_frac=0),
                      statistics="fermi-dirac")  # fmt: skip
     h = np.diff(np.asarray(d.x))
     assert h[0] > 1e-10 and h[-1] > 1e-10
     V = np.round(np.arange(-0.5, 0.0001, 0.05), 3)
-    assert solve_jv(d, V, max_iter=200).converged.all()
-    assert np.asarray(solve_batch(prepare([d]), V, max_iter=200)[1]).all()
+    one = solve_jv(d, V, max_iter=200)
+    assert one.converged.all() and one.iterations.max() <= 20
+    _, ok, steps = solve_batch(prepare([d]), V, max_iter=200)
+    assert np.asarray(ok).all() and np.asarray(steps).max() <= 10
 
 
 def test_a_scan_starts_each_voltage_in_the_last_solution_branch() -> None:

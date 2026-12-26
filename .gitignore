@@ -12,6 +12,8 @@ data/*.npz
 validation/*.json
 validation/grid_*.npz
 rocm/*.log
+# The HIP kernel compiled by rocm/build.sh
+rocm/*.so
 # The Apptainer route (benchmarks/apptainer.sh): image, the container's venv, the log
 *.sif
 .venvct/

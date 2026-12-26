@@ -39,6 +39,7 @@ from jaxdd.solver import (
     _ion_membership,
     _per_level,
     _slots,
+    _solve,
     _summed,
     _time_terms,
 )
@@ -304,7 +305,7 @@ def _admittance(d, state, ions_grid, Vint, g_frac, laps, B, ions, drift=False, d
             return X[..., 0]
         XF, XU = X[..., 0], X[..., 1:]
         schur = jnp.diag(held) - jnp.einsum("kir,irl->kl", W, XU)
-        z = jnp.linalg.solve(schur, -dg - jnp.einsum("kir,ir->k", W, XF))
+        z = _solve(schur, -dg - jnp.einsum("kir,ir->k", W, XF))
         return XF - XU @ z
 
     dy = jax.vmap(solve)(laps)  # frequencies × NP × unknowns

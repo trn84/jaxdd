@@ -1734,11 +1734,11 @@ def test_the_mosaic_kernel_is_the_scan(transposed: bool, b: int) -> None:
     assert np.max(np.abs(got - ref)) < 1e-12 * np.max(np.abs(ref))
 
 
-@pytest.mark.parametrize("kind", ["pallas", "mosaic"])
+@pytest.mark.parametrize("kind", ["pallas", "mosaic", "hip"])
 def test_the_batch_is_the_same_with_either_sweep(monkeypatch, kind: str) -> None:
-    """`solve_batch` with a sweep kernel (Triton or Mosaic GPU) and with the scan
+    """`solve_batch` with a sweep kernel (Triton, Mosaic GPU or HIP) and with the scan
     (`JAXDD_SWEEP`): the same curves to round-off, the same flags and Newton steps. Only where
-    the kernels run (an NVIDIA GPU)."""
+    the kernels run."""
     from jaxdd.batch import prepare, solve_batch
     from jaxdd.sweep import kernel_available
 
@@ -1771,7 +1771,7 @@ def test_the_five_by_five_inverse_is_lapacks() -> None:
         assert np.max(np.abs(np.asarray(_inverse5(jnp.asarray(x))) - np.linalg.inv(x))) < 1e-12
 
 
-@pytest.mark.parametrize("kind", ["pallas", "mosaic"])
+@pytest.mark.parametrize("kind", ["pallas", "mosaic", "hip"])
 def test_transients_with_ions_are_the_same_with_either_sweep(monkeypatch, kind: str) -> None:
     """Mobile ions in time (5×5 blocks) through the sweep kernel and through the scan
     (`JAXDD_SWEEP`): the same currents to round-off, the same flags and Newton steps. Only where

@@ -124,7 +124,7 @@ writes `benchmarks/results/<label>.json`; commit it to add the machine.
 | `validation/` | the comparisons with SimSS, the test run above with its expected output, and timings |
 | `benchmarks/` | curves per second of jaxdd and SimSS per machine, results and figure |
 | `simss/` | a container image with SimSS 5.36 and the patch for frozen ions |
-| `rocm/` | scripts for the AMD MI50 |
+| `rocm/` | scripts and the HIP kernel for the AMD MI50 |
 | `assets/` | the logo |
 | `pyproject.toml` | the package's metadata and dependencies |
 | `CHANGELOG.md`, `PLAN.md` | what changed; what is planned |

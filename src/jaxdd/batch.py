@@ -64,6 +64,7 @@ from jaxdd.solver import (
     _scaled_ions,
     _slot_columns,
     _slots,
+    _solve,
     _stencils,
     _unbounded,
     _volumes,
@@ -648,12 +649,12 @@ def _bordered_solve(blocks, r, rg, hold=None):
     XF, XU = X[..., 0], X[..., 1:]
     schur = D - _border_product(W, XU)
     rhs = rg - _border_product(W, XF)
-    z = jnp.linalg.solve(schur, rhs)
+    z = _solve(schur, rhs)
     if hold is not None:
         flat = jnp.abs(rg[-1]) < FLAT_ROW * jnp.abs(z[-1])
         towards = jnp.where(flat, jnp.sign(rg[-1]), jnp.sign(z[-1]))
         last = jnp.where(jnp.abs(z[-1]) > hold, towards * hold, z[-1])
-        rest = jnp.linalg.solve(schur[:-1, :-1], rhs[:-1] - schur[:-1, -1] * last)
+        rest = _solve(schur[:-1, :-1], rhs[:-1] - schur[:-1, -1] * last)
         z = jnp.where(last == z[-1], z, jnp.concatenate([rest, last[None]]))
     return XF - XU @ z, z
 

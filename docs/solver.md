@@ -406,7 +406,8 @@ call counts as solving (on the A100-SXM4-40GB `bench.py` 2365 instead of 2785 cu
 4096 of `benchmarks/run.py` 1037 instead of 2143). A program that compiles functions of its own
 before it imports `jaxdd.batch` pays their second compilation for the same reason.
 
-The scan stays for one device (`solve_jv`), on a CPU and on ROCm; `JAXDD_SWEEP=scan` chooses
+The scan stays for one device (`solve_jv`) and on a CPU; on an AMD MI50 a HIP kernel takes its place
+([hardware.md](hardware.md#amd-instinct-mi50-gfx906)). `JAXDD_SWEEP=scan` chooses
 it anywhere, `JAXDD_SWEEP=pallas` the kernel. The kernel uses Pallas's Triton backend, which
 JAX 0.12 marks deprecated; where it is gone, the Mosaic GPU kernel below runs (on Ampere or
 newer), else the scan.

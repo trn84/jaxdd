@@ -22,9 +22,10 @@ deprecated) and Mosaic GPU (`mosaic_sweep`, its successor; NVIDIA only, at least
 of 128 devices per program).
 
 `block_sweep` is the solver's sweep: for one device the scan; under `vmap`, on an NVIDIA GPU,
-the Triton kernel (`custom_vmap`), the Mosaic kernel where Triton is gone, and the scan
-everywhere else (CPU, ROCm). `JAXDD_SWEEP` overrides the choice: `scan`, `pallas` (Triton) or
-`mosaic` (`auto` by default).
+the Triton kernel (`custom_vmap`), the Mosaic kernel where Triton is gone; on an AMD GPU with
+`JAXDD_ROCM=1` the HIP kernel, where it is compiled (`jaxdd.rocm`); and the scan everywhere else.
+`JAXDD_SWEEP` overrides the choice: `scan`, `pallas` (Triton), `mosaic` or `hip` (`auto` by
+default).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ with contextlib.suppress(ImportError):  # a JAX without Pallas: the scan
 with contextlib.suppress(ImportError):  # a JAX without Mosaic GPU: Triton or the scan
     import jax.experimental.pallas.mosaic_gpu
 
+from jaxdd import rocm
 from jaxdd.solver import _block_thomas
 
 __all__ = [
@@ -68,24 +70,30 @@ SWEEP_TRANSPOSED = True
 MOSAIC_TILE = 128
 #: Warps per program: one thread per device of the tile.
 _WARPS = {32: 1, 64: 2, 128: 4, 256: 8}
+#: The kernels `JAXDD_SWEEP` names, in the order in which `auto` looks for them.
+_KERNELS = ("pallas", "mosaic", "hip")
 
 
 def sweep_kind() -> str:
-    """`"pallas"`, `"mosaic"` or `"scan"`: `JAXDD_SWEEP` if set, else on an NVIDIA GPU the Triton
-    kernel, where Triton is gone the Mosaic kernel (2–3 % slower on an A100 at batch 16 384,
-    the scan 15–36 %), and the scan everywhere else."""
+    """`"pallas"`, `"mosaic"`, `"hip"` or `"scan"`: `JAXDD_SWEEP` if set, else on an NVIDIA GPU
+    the Triton kernel, where Triton is gone the Mosaic kernel (2–3 % slower on an A100 at batch
+    16 384, the scan 15–36 %), on an AMD GPU the HIP kernel if `jaxdd.rocm` has it, and the scan
+    everywhere else."""
     choice = os.environ.get("JAXDD_SWEEP", "auto")
-    if choice in ("scan", "pallas", "mosaic"):
+    if choice in ("scan", *_KERNELS):
         return choice
     if choice != "auto":
-        raise ValueError(f"JAXDD_SWEEP = {choice!r}: auto, scan, pallas or mosaic")
-    return next((kind for kind in ("pallas", "mosaic") if kernel_available(kind)), "scan")
+        raise ValueError(f"JAXDD_SWEEP = {choice!r}: auto, scan, {', '.join(_KERNELS)}")
+    return next((kind for kind in _KERNELS if kernel_available(kind)), "scan")
 
 
 def kernel_available(kind: str) -> bool:
     """Whether the `"pallas"` (Triton) or `"mosaic"` kernel runs on the default device: an NVIDIA
-    GPU, its Pallas backend importable, for Mosaic GPU Ampere or newer."""
+    GPU, its Pallas backend importable, for Mosaic GPU Ampere or newer. The `"hip"` kernel: an
+    AMD GPU with `JAXDD_ROCM=1`, the kernel compiled."""
     device = jax.devices()[0]
+    if kind == "hip":
+        return rocm.active() and device.platform == "gpu" and rocm.kernel_path().exists()
     if device.platform != "gpu" or "cuda" not in device.client.platform_version.lower():
         return False
     try:
@@ -327,4 +335,6 @@ def _block_sweep_vmap(axis_size, in_batched, A, B, C, d):
         return pallas_sweep(A, B, C, d), True
     if kind == "mosaic":
         return mosaic_sweep(A, B, C, d), True
+    if kind == "hip" and rocm.takes(*d.shape[-2:]):
+        return rocm.hip_sweep(A, B, C, d), True
     return jax.vmap(_block_thomas)(A, B, C, d), True

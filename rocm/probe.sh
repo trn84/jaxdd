@@ -4,6 +4,7 @@
 # one before failed, so that one log shows all of it.
 set -uo pipefail
 export ROCM_PATH="${ROCM_PATH:-/opt/rocm}"
+export JAXDD_ROCM="${JAXDD_ROCM:-1}" # what jaxdd needs on this card (src/jaxdd/rocm.py)
 PY="${PY:-python3}"
 #: Batch sizes to try on card 0; SKIP_BENCH=1 leaves out benchmarks/run.py (a dry run on a CPU).
 BATCHES="${BATCHES:-1024 2048 4096 8192}"
@@ -24,6 +25,9 @@ $PY -c 'import jax; print(jax.default_backend(), jax.devices())'
 say "install jaxdd (no dependencies: the image's JAX and numpy stay)"
 $PY -m pip install -q --no-deps -e . && $PY -m pip install -q pytest "pytest-xdist[psutil]"
 
+say "the block sweep's HIP kernel"
+rocm/build.sh
+
 say "smoke: jit, float64, one jaxdd batch on the GPU"
 $PY - <<'EOF'
 import time
@@ -32,8 +36,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from jaxdd.batch import prepare, solve_batch  # turns on float64; before a device is used
+from jaxdd.sweep import sweep_kind
+
 print("softmax under jit:", jax.jit(jax.nn.softmax)(jnp.ones(4)))
-from jaxdd.batch import prepare, solve_batch  # turns on float64
+print("block sweep:", sweep_kind())
 
 x = jnp.ones(3, dtype=jnp.float64)
 print("float64 on", x.devices() if hasattr(x, "devices") else x.device(), x.dtype)

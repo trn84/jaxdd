@@ -9,6 +9,7 @@ figure has the machines measured with the current code.
 | 2× A100-SXM4-80GB, batch 16384 per GPU | ~6500 | — |
 | A100-SXM4-80GB, batch 16384 | ~3300 | — |
 | RTX 4070 Ti SUPER, batch 16384 | ~1020 | — |
+| MI50 capped at 100 W, batch 8192 | ~650 | — |
 | Ryzen 9 5950X (16 cores), CPU | ~670 | ~46 |
 | Ryzen 9 5950X, one process alone on one core | ~60 | ~2.9 |
 
@@ -201,13 +202,42 @@ git clone https://github.com/trn84/jaxdd.git && cd jaxdd
 rocm/mi50.sh                                  # IMAGE=... rocm/mi50.sh for another ROCm image
 ```
 
-`rocm/mi50.sh` starts the container and runs `rocm/probe.sh` in it (versions, the cards, a jitted
-float64 batch, the tests on the GPU, every card alone, the batch sizes 16 GB hold, the benchmark),
-logged to `rocm/mi50_probe.log`. Fallback images with the same JAX:
-`rocm6.1.3-jax0.4.31-py3.11.10`, `rocm6.2.3-jax0.4.31-py3.11.10`. Several cards are several
+`rocm/mi50.sh` starts the container and runs `rocm/probe.sh` in it (versions, the cards, the HIP
+kernel's compilation, a jitted float64 batch, the tests on the GPU, every card alone, the batch
+sizes 16 GB hold, the benchmark), logged to `rocm/mi50_probe.log`. Fallback images with the same
+JAX: `rocm6.1.3-jax0.4.31-py3.11.10`, `rocm6.2.3-jax0.4.31-py3.11.10`. Several cards are several
 processes, one per card (`HIP_VISIBLE_DEVICES`). `HSA_OVERRIDE_GFX_VERSION` does not help: gfx906
 already is 9.0.6, and another architecture's claim runs code compiled for a different instruction
 set.
+
+**`JAXDD_ROCM=1`** in the environment turns on what jaxdd needs there (`src/jaxdd/rocm.py`);
+`rocm/mi50.sh` sets it. Without it the image's JAX gives wrong numbers or stops with a memory
+fault on this card, and with it jaxdd must be imported before the first use of a JAX device:
+
+| Fault of the image on gfx906 | What `JAXDD_ROCM=1` does |
+|---|---|
+| hipBLASLt has no code for gfx906; HIP stops there and never loads the other libraries' code, so rocBLAS and rocSOLVER print an error and return wrong numbers | initialises HIP before JAX loads the libraries |
+| rocBLAS's batched triangular solve (`jnp.linalg.solve`) faults | the small systems are eliminated in JAX (`rocm.solve`) |
+| jaxlib gives rocSPARSE a batch of tridiagonal systems one by one | the Thomas algorithm as a scan over the points (`rocm.tridiagonal_solve`) |
+| XLA's pass `multi_output_fusion` makes faulty kernels: a memory fault in the derivatives of transients, wrong digits elsewhere (5e-8 of the current scale with bounded ions) | turns the pass off, in front of what `XLA_FLAGS` already has: XLA silently ignores the flags after a word without dashes; it costs 6 % |
+
+**The HIP kernel** (`rocm/sweep.hip.cpp`) runs a batch's block sweep in one kernel, as the Pallas
+kernels do on an NVIDIA GPU ([solver.md](solver.md)). `rocm/build.sh` compiles it in the container
+to `rocm/libjaxdd_sweep.so` (`JAXDD_HIP_KERNEL` names another place), JAX calls it through its FFI,
+and jaxdd takes it where it exists; `JAXDD_SWEEP=scan` keeps the scan. It agrees with the scan to
+round-off, and derivatives go through it as through the other kernels. Only the sweep is written a
+second time, not the solver.
+
+One MI50 capped at 100 W runs `validation/bench.py`'s devices at 647 curves/s at batch 8192 (526
+with the scan), four cards at 2630 together, each its own process; the curves agree with a CPU's
+to 2e-11 of the current scale. All tests pass but one,
+`test_a_blocking_contact_with_fermi_dirac_converges_to_minus_half_a_volt`: at −0.25 V its current
+is round-off, the Newton steps it takes range from 7 to 130 between machines, and on the MI50 200
+are not enough.
+
+The cards have no fan of their own. In a case whose fans do not follow the cards' temperature,
+cap their power (`rocm-smi --setpoweroverdrive`) and watch the junction's under load: at 100 W four
+neighbouring cards settled at 72 °C.
 
 ## Measuring a machine
 

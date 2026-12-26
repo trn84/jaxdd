@@ -371,6 +371,8 @@ def main(argv: list[str] | None = None) -> int:
 
     import jax
 
+    import jaxdd  # noqa: F401  before the first use of a device (jaxdd.rocm)
+
     report = {
         "label": args.label,
         "date": datetime.now(UTC).strftime("%Y-%m-%d"),

@@ -7,6 +7,14 @@ the API, and says so here.
 
 ## [Unreleased]
 
+### Added
+
+- **AMD MI50 (gfx906)**: `JAXDD_ROCM=1` works around the faults of JAX 0.4.31's ROCm image on
+  that card, which gave wrong numbers or stopped with a memory fault (`jaxdd.rocm`,
+  docs/hardware.md, "AMD Instinct MI50"), and a batch's block sweep runs there in one HIP kernel,
+  once `rocm/build.sh` has compiled it (`JAXDD_SWEEP=hip`). One card capped at 100 W runs 647
+  J-V curves/s, 526 without the kernel. Without the variable nothing changes, on any device.
+
 ### Changed
 
 - **Faster on a GPU**: the two small products of the bordered system (`Wᵀ·X_U`, `Wᵀ·X_F`) are

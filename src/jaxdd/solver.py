@@ -33,6 +33,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from jaxdd import rocm
 from jaxdd import statistics as carrier_statistics
 from jaxdd.constants import Q
 from jaxdd.device import Device
@@ -1557,6 +1558,11 @@ def _mm(a, b):
     return jnp.sum(a[..., :, :, None] * b[..., None, :, :], axis=-2)
 
 
+#: A small dense system's solve, and one tridiagonal system's: JAX's, or `jaxdd.rocm`'s own.
+_solve = rocm.solve if rocm.active() else jnp.linalg.solve
+_tridiagonal_solve = rocm.tridiagonal_solve if rocm.active() else jax.lax.linalg.tridiagonal_solve
+
+
 def _block_thomas(A, B, C, d):
     """Solve the block-tridiagonal system `A[i]·x[i−1] + B[i]·x[i] + C[i]·x[i+1] = d[i]`.
 
@@ -1615,7 +1621,7 @@ def _newton_step(y, logs, bounds, s, ion, Vt, g_frac, bernoulli_name="exact"):
     X = _block_thomas(A, B, C, jnp.concatenate([-F[..., None], U], axis=-1))
     XF, XU = X[..., 0], X[..., 1:]
     schur = D - jnp.einsum("irk,irl->kl", W, XU)
-    d_logs = jnp.linalg.solve(schur, -g - jnp.einsum("irk,ir->k", W, XF))
+    d_logs = _solve(schur, -g - jnp.einsum("irk,ir->k", W, XF))
     delta = XF - XU @ d_logs
     # Damping per point, as SIMsalabim limits its potential update (maxDelV): no potential
     # step past 10 V_T and no density step past a factor e^5 (`STEP_CAPS`).
@@ -1789,14 +1795,14 @@ def _tridiagonal(lo, mid, up, rhs):
     an NVIDIA GPU its solve of a single system loses its digits at some sizes, that of a batch
     does not (docs/solver.md, "Why a Poisson-only start")."""
     two = _twice([a[None] for a in (lo, mid, up, rhs)])
-    return jax.vmap(jax.lax.linalg.tridiagonal_solve)(*two)[0]
+    return jax.vmap(_tridiagonal_solve)(*two)[0]
 
 
 @_tridiagonal.def_vmap
 def _tridiagonal_vmap(axis_size, in_batched, *args):
     args = [a if batched else jnp.broadcast_to(a, (axis_size, *a.shape))
             for a, batched in zip(args, in_batched, strict=True)]  # fmt: skip
-    solve = jax.vmap(jax.lax.linalg.tridiagonal_solve)
+    solve = jax.vmap(_tridiagonal_solve)
     if axis_size == 1:  # a batch of one is a single system to JAX
         return solve(*_twice(args))[:1], True
     return solve(*args), True
@@ -1840,7 +1846,7 @@ def _poisson_delta(full, s, ion, Vt, coupled=True):
         [_tridiagonal(lo, mid, up, U[:, k, None]) for k in range(U.shape[1])],
         axis=-1,
     )
-    z = jnp.linalg.solve(D + jnp.diag(_held(ion)) - W @ XU, -constraints(V[1:-1], logs) - W @ dV)
+    z = _solve(D + jnp.diag(_held(ion)) - W @ XU, -constraints(V[1:-1], logs) - W @ dV)
     step = dV - XU @ z
     m = jnp.max(jnp.abs(step)) / Vt
     safe = jnp.where(m > 0, m, 1.0)

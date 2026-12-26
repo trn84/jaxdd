@@ -11,24 +11,17 @@ Nothing is next until one of the items below is taken up.
 
 ## 2 Waiting
 
-### 2.1 M8: the MI50 cards (waiting for a run on the host)
+### 2.1 M8: the MI50 cards
 
-Not the focus: jaxdd is made as fast as it can be on NVIDIA first. An AMD track with its own
-optimisations follows later, beside it, starting from the scan, which runs everywhere. Prepared:
-JAX 0.4.31 in `rocm/jax-community:rocm6.0.3-jax0.4.31-py3.11.10` runs `jax.jit` on gfx906, and
-jaxdd passes its tests on JAX 0.4.31 ([docs/hardware.md](docs/hardware.md)).
+jaxdd runs on them, its block sweep in a HIP kernel ([docs/hardware.md](docs/hardware.md),
+"AMD Instinct MI50"). Not the focus: jaxdd is made as fast as it can be on NVIDIA first. Open:
 
-1. On the MI50 host: `rocm/mi50.sh`, then send `rocm/mi50_probe.log`.
-2. The batch a 16 GB card holds; the four cards as four processes (`HIP_VISIBLE_DEVICES`).
-3. A large sweep split across the four cards.
-
-If the image fails: the ROCm 6.1.3 and 6.2.3 images with the same JAX; then jaxlib built from
-source for gfx906 against a ROCm that still ships its libraries (6.2/6.3); last, the block sweep
-as a hand-written HIP kernel beside JAX.
+1. `benchmarks/run.py` on one card, once the cards are cooled well enough to run without a power
+   cap; its result in `benchmarks/results/`.
+2. One large sweep split across the four cards, each its own process.
 
 **Done when** the benchmark's results are reproduced on the cards within the validation
-criteria, at a throughput worth the cards (four MI50 are, for this bandwidth-bound FP64 solver,
-about two A100s).
+criteria.
 
 ## 3 Later
 

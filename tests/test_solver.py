@@ -1697,7 +1697,7 @@ def test_the_sweep_kernel_is_the_scan(n: int, transposed: bool, b: int) -> None:
     time with four, a batch that is not a whole number of tiles, in either layout of the blocks;
     on a CPU in Pallas's interpreter."""
     from jaxdd import solver as S
-    from jaxdd.sweep import pallas_sweep
+    from jaxdd.sweep import kernel_available, pallas_sweep
 
     rng = np.random.default_rng(3)
     NP, k = 12, b - 1
@@ -1706,9 +1706,9 @@ def test_the_sweep_kernel_is_the_scan(n: int, transposed: bool, b: int) -> None:
     B = rng.normal(size=(n, NP, b, b)) + 8 * np.eye(b)
     d = rng.normal(size=(n, NP, b, k))
     ref = np.asarray(jax.vmap(S._block_thomas)(A, B, C, d))
-    gpu = jax.default_backend() == "gpu"
+    compiled = kernel_available("pallas")
     got = np.asarray(pallas_sweep(*(jnp.asarray(x) for x in (A, B, C, d)), tile=32,
-                                  interpret=not gpu, transposed=transposed))  # fmt: skip
+                                  interpret=not compiled, transposed=transposed))  # fmt: skip
     assert np.max(np.abs(got - ref)) < 1e-12 * np.max(np.abs(ref))
 
 

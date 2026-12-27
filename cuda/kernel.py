@@ -25,7 +25,7 @@ SEG = np.dtype([("on", "f8"), ("op", "f8"), ("mun", "f4"), ("mup", "f4"), ("eps"
 DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR", "wl", "wr",
                                     "gp", "first", "tot")]
                + [(k, "f4") for k in ("vol", "jn", "hl", "floor")]
-               + [("freeze", "i4"), ("below", "i4")])  # fmt: skip
+               + [("keep", "i4"), ("below", "i4")])  # fmt: skip
 def lane_type(r):  # the kernel's `Lane` and the bytes of its `Point`, with FP32 or FP64 matrices
     return np.dtype([("d", "f8", 9), ("f", r, 8), ("dev", "i4"), ("rest", "i4", 7)])
 
@@ -95,7 +95,8 @@ def compact(b: dict, voltages) -> dict:
                  "vol": 0.5 * L[:, 0] ** 2 / (vt * MU0),
                  "jn": -g("left_elec") * Q * MU0 * vt * N0 / L[:, 0], "hl": L[:, 0],
                  "floor": g("s", "n_floor")[:, 0] / N0,
-                 "freeze": (g("pre_cond") > 0) & (g("fix_ions") > 0),
+                 "keep": np.where((g("pre_cond") > 0) & (g("fix_ions") > 0)
+                                  & (g("ion", "a_totals")[:, 0] > 0), 0, -1),
                  "below": np.searchsorted(voltages, first)}.items():  # fmt: skip
         dev[k] = v
     return {"seg": out, "dev": dev, "h": g("h").astype("f4"),
@@ -185,79 +186,116 @@ class Gpu:
 
 class Args(C.Structure):
     _fields_ = [(k, C.c_uint64) for k in ("pts", "st", "lanes", "dev", "seg", "h", "G",
-                                          "volt", "J", "its", "queue", "steps")] + [
+                                          "volt", "keep", "J", "its", "queue", "steps")] + [
         (k, C.c_int) for k in ("ndev", "iters", "maxit")]  # fmt: skip
 
 
-#: When a voltage is converged. `jaxdd`: the quadratic regime (`batch.QUADRATIC_TOL`), or a step
-#: at FP32's round-off. `fast`: where Newton converges quadratically, the step after this one,
-#: size^3/s1^2, would be below 1e-7.
+#: When a voltage is converged. `quadratic`: the step after this one, size^3/s1^2 where Newton
+#: converges quadratically, would be below 1e-7. `one`: this step, from the extrapolated start, is
+#: small enough that its square is. Either: a small step that no longer falls (FP32's round-off).
 STOPS = {
-    "jaxdd": "((it) > 1 && (size) < 1e-5 && ((size) < 1e-2 * (s1) || (size) < 3e-6))",
-    "fast": "((it) > 1 && ((size) < 3e-6 || ((size) < 1e-3 && (size) < 0.1 * (s1)"
+    "quadratic": "((it) > 1 && ((size) < 3e-6 || ((size) < 1e-3 && (size) < 0.1 * (s1)"
     " && (size) * ((size) / (s1)) * ((size) / (s1)) < 1e-7)))",
+    "one": "((size) < 1e-3)",
 }
+_ROUND_OFF = "((it) > 3 && (size) < 1e-4 && (s1) < 1e-4 && (size) > 0.1 * (s1))"
 
 
-for _k in list(STOPS):  # or a small step that no longer falls: round-off
-    STOPS[_k + "+"] = f"({STOPS[_k]} || ((it) > 3 && (size) < 1e-4 && (s1) < 1e-4 && (size) > 0.1 * (s1)))"
+class Kernel:
+    """`curve.cu` compiled for one shape of the devices, and run on them."""
+
+    def __init__(self, gpu, NP, runs, nv, ions, frozen, stop="one", order=2, real="float",
+                 pack=True, poisson_tol="1e-2"):  # fmt: skip
+        self.gpu, self.NP = gpu, NP
+        pack = pack and real == "float"
+        cubin = compile_cubin([
+            f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={NP}", f"-DK={2 * ions}",
+            f"-DNSEG={runs}", f"-DNV={nv}", f"-DPOISSON_TOL={poisson_tol}", f"-DREAL={real}",
+            f"-DORDER={order}", f"-DPACK={int(pack)}", f"-DFROZEN={int(frozen)}",
+            f"-DSTOP(size,s1,s2,it)=({STOPS.get(stop, stop)} || {_ROUND_OFF})"])  # fmt: skip
+        self.mod, self.fn = C.c_void_p(), C.c_void_p()
+        gpu("cuModuleLoadData", C.byref(self.mod), cubin)
+        gpu("cuModuleGetFunction", C.byref(self.fn), self.mod, b"curves")
+        size = 4 if real == "float" else 8
+        three = 8 if pack else 3 * size
+        self.point = 32 * (24 + 8 + 4 * frozen + three * (order + 4 + 2 * ions))
+        self.lane = lane_type(f"f{size}")
+
+    def run(self, held: dict, n: int, lanes: int, iters: int, maxit: int, block: int) -> dict:
+        """The queue of `n` devices to its end, in launches of `iters` Newton steps per lane:
+        short ones, as the card may also draw a desktop."""
+        gpu = self.gpu
+        lanes = min(lanes, -(-n // block) * block)
+        size = lanes // 32 * (self.NP + 1)
+        lane = np.zeros(lanes, self.lane)
+        lane["dev"] = -1
+        own = {}
+        try:
+            own["pts"], own["st"] = gpu.alloc(size * self.point), gpu.alloc(size * 768)
+            own["lanes"], own["queue"] = gpu.put(lane), gpu.put(np.zeros(1, "u4"))
+            own["steps"] = gpu.put(np.zeros(2, "u4"))
+            args = Args(**{a: p.value for a, p in {**held, **own}.items()}, ndev=n, iters=iters,
+                        maxit=maxit)  # fmt: skip
+            params = (C.c_void_p * 1)(C.cast(C.pointer(args), C.c_void_p))
+            total, launches, longest, start = 0, 0, 0.0, time.perf_counter()
+            while True:
+                t = time.perf_counter()
+                gpu.write(own["steps"], np.zeros(2, "u4"))
+                gpu("cuLaunchKernel", self.fn, lanes // block, 1, 1, block, 1, 1, 0, None, params, None)
+                steps, alive = gpu.get(own["steps"], 2, "u4")
+                longest = max(longest, time.perf_counter() - t)
+                total, launches = total + int(steps), launches + 1
+                if not alive:
+                    break
+                if launches * iters > 100 * maxit * (n // lanes + 2):
+                    raise RuntimeError("the kernel does not finish")
+            seconds = time.perf_counter() - start
+        finally:
+            for p in own.values():
+                gpu("cuMemFree", p)
+        return {"seconds": seconds, "steps": total, "busy": total / (launches * iters * lanes),
+                "longest": longest, "bytes": size * (self.point + 768), "lanes": lanes}  # fmt: skip
 
 
-def solve(c: dict, gpu: Gpu, lanes=None, iters=16, maxit=60, stop="jaxdd", block=128,
-          poisson_tol="1e-2", real="float", order=1, pack=True, defines=()):  # fmt: skip
-    """`(J, iterations, info)` of `compact`'s devices; iterations 0 where not converged."""
+def solve(c: dict, gpu: Gpu, lanes=256, iters=8, maxit=60, block=128, **options):
+    """`(J, iterations, info)` of `compact`'s devices, `lanes` per streaming multiprocessor;
+    iterations 0 where not converged. `options`: `Kernel`'s. The seconds are the kernels' and
+    their launches', without the compilation and the copies to and from the card."""
     n, P = c["h"].shape
     nv = len(c["volt"])
-    k = 2 if np.any(c["dev"]["tot"] > 0) else 0
-    lanes = min(lanes or gpu.sms * 256, -(-n // block) * block)
-    t0 = time.perf_counter()
-    cubin = compile_cubin([
-        f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DK={k}",
-        f"-DNSEG={c['seg'].shape[1]}", f"-DNV={nv}", f"-DPOISSON_TOL={poisson_tol}",
-        f"-DREAL={real}", f"-DORDER={order}", f"-DPACK={int(pack)}", f"-DSTOP(size,s1,s2,it)={STOPS[stop]}", *defines])  # fmt: skip
-    t_compile = time.perf_counter() - t0
-    mod, fn = C.c_void_p(), C.c_void_p()
-    gpu("cuModuleLoadData", C.byref(mod), cubin)
-    gpu("cuModuleGetFunction", C.byref(fn), mod, b"curves")
-    size = {"float": 4, "double": 8}[real]
-    kept = (8 if pack else 3 * size) * (4 + k)
-    point, warps = 32 * (24 + 8 + 4 * (k > 0) + 3 * size * order + kept), lanes // 32
-    point += -point % 8
-    lane = np.zeros(lanes, lane_type(f"f{size}"))
-    lane["dev"] = -1
-    held = {}
+    # The devices with ions first (those to be frozen for their start only), then the others
+    mobile, frozen = c["dev"]["tot"] > 0, c["dev"]["keep"] >= 0
+    first, second = np.flatnonzero(mobile), np.flatnonzero(~mobile | frozen)
+    dev = c["dev"].copy()
+    dev["keep"][frozen] = np.arange(frozen.sum())
+    J, its, runs = np.zeros((n, nv), "f4"), np.zeros((n, nv), "u1"), []
+    keep = gpu.alloc(max(int(frozen.sum()), 1) * (P - 1) * 32)
     try:
-        held.update({a: gpu.put(c[a]) for a in ("dev", "seg", "h", "G", "volt")})
-        held["pts"] = gpu.alloc(warps * (P - 1) * point)
-        held["st"] = gpu.alloc(warps * (P - 1) * 768)
-        held.update(lanes=gpu.put(lane), J=gpu.put(np.zeros((n, nv), "f4")),
-                    its=gpu.put(np.zeros((n, nv), "u1")), queue=gpu.put(np.zeros(1, "u4")),
-                    steps=gpu.put(np.zeros(2, "u4")))  # fmt: skip
-        args = Args(**{a: p.value for a, p in held.items()}, ndev=n, iters=iters, maxit=maxit)
-        params = (C.c_void_p * 1)(C.cast(C.pointer(args), C.c_void_p))
-        gpu("cuCtxSynchronize")
-        total, launches, longest = 0, 0, 0.0
-        t0 = time.perf_counter()
-        while True:  # short launches: the card also draws the desktop
-            t1 = time.perf_counter()
-            gpu.write(held["steps"], np.zeros(2, "u4"))
-            gpu("cuLaunchKernel", fn, lanes // block, 1, 1, block, 1, 1, 0, None, params, None)
-            steps, alive = gpu.get(held["steps"], 2, "u4")
-            longest = max(longest, time.perf_counter() - t1)
-            total, launches = total + int(steps), launches + 1
-            if not alive:
-                break
-            if launches * iters > nv * maxit * (n // lanes + 2):
-                raise RuntimeError("the kernel does not finish")
-        J = gpu.get(held["J"], (n, nv), "f4")
-        its = gpu.get(held["its"], (n, nv), "u1")
-        seconds = time.perf_counter() - t0
+        for ions, idx in ((True, first), (False, second)):
+            if not len(idx):
+                continue
+            t = time.perf_counter()
+            k = Kernel(gpu, P - 2, c["seg"].shape[1], nv, ions, not ions and frozen.any(), **options)
+            t = time.perf_counter() - t
+            held = {}
+            try:
+                held.update({a: gpu.put(c[a][idx]) for a in ("seg", "h", "G")})
+                held.update(dev=gpu.put(dev[idx]), volt=gpu.put(c["volt"]),
+                            J=gpu.put(np.zeros((len(idx), nv), "f4")),
+                            its=gpu.put(np.zeros((len(idx), nv), "u1")))  # fmt: skip
+                info = k.run({**held, "keep": keep}, len(idx), lanes * gpu.sms, iters, maxit, block)
+                here = idx if not ions else idx[~frozen[idx]]
+                at = slice(None) if not ions else ~frozen[idx]
+                J[here] = gpu.get(held["J"], (len(idx), nv), "f4")[at]
+                its[here] = gpu.get(held["its"], (len(idx), nv), "u1")[at]
+            finally:
+                for p in held.values():
+                    gpu("cuMemFree", p)
+                gpu("cuModuleUnload", k.mod)
+            runs.append({**info, "devices": len(idx), "ions": ions, "compile": t})
     finally:
-        for p in held.values():
-            gpu("cuMemFree", p)
-        gpu("cuModuleUnload", mod)
-    info = {"seconds": seconds, "compile": t_compile, "steps": total, "launches": launches,
-            "longest": longest, "lanes": lanes, "K": k,
-            "busy": total / (launches * iters * lanes),
-            "bytes": warps * (P - 1) * (point + 768)}  # fmt: skip
-    return J + c["shunt"][:, None] * c["volt"], its, info
+        gpu("cuMemFree", keep)
+    total = {"seconds": sum(r["seconds"] for r in runs), "steps": sum(r["steps"] for r in runs),
+             "bytes": max(r["bytes"] for r in runs), "longest": max(r["longest"] for r in runs),
+             "runs": runs}  # fmt: skip
+    return J + c["shunt"][:, None] * c["volt"], its, total

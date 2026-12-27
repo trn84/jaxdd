@@ -20,13 +20,14 @@ N0 = 1e20  # the unit of the densities, m^-3
 MU0 = 1e-4  # the unit of the mobilities, m^2/Vs
 SEG = np.dtype([("on", "f8"), ("op", "f8"), ("mun", "f4"), ("mup", "f4"), ("eps", "f4"),
                 ("kd", "f4"), ("ni2", "f4"), ("S", "f4"), ("Cn", "f4"), ("Cp", "f4"),
-                ("nt0", "f4"), ("pt0", "f4"), ("mask", "f4"), ("end", "i4")])  # fmt: skip
+                ("nt0", "f4"), ("pt0", "f4"), ("mask", "f4"), ("dop", "f4"),
+                ("end", "i4"), ("pad", "i4")])  # fmt: skip
 DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR", "wl", "wr",
                                     "gp", "first", "tot")]
                + [(k, "f4") for k in ("vol", "jn", "hl", "floor")]
                + [("freeze", "i4"), ("below", "i4")])  # fmt: skip
 def lane_type(r):  # the kernel's `Lane` and the bytes of its `Point`, with FP32 or FP64 matrices
-    return np.dtype([("d", "f8", 7), ("f", r, 4), ("dev", "i4"), ("rest", "i4", 5)])
+    return np.dtype([("d", "f8", 9), ("f", r, 8), ("dev", "i4"), ("rest", "i4", 7)])
 
 
 #: The leaves of `prepare`'s `s` that the kernel knows; a device with another is refused.
@@ -68,7 +69,9 @@ def compact(b: dict, voltages) -> dict:
                  "eps": 2 * g("eps") * Vt / (Q * N0 * L**2), "kd": r["kd"] * N0,
                  "ni2": r["ni2"] / N0**2, "S": r["Nt"] * r["Cn"] * 1e16 * r["Cp"],
                  "Cn": r["Cn"] * 1e16, "Cp": r["Cp"] * 1e16, "nt0": r["nt0"] / N0,
-                 "pt0": r["pt0"] / N0, "mask": mask}.items():  # fmt: skip
+                 "pt0": r["pt0"] / N0, "mask": mask,
+                 "dop": np.pad((g("s", "dop") + g("s", "a_fix") - g("s", "c_fix")) / N0,
+                               ((0, 0), (1, 1)), mode="edge")}.items():  # fmt: skip
         seg[k] = v
     raw = seg.view("u1").reshape(n, P, SEG.itemsize)
     new = np.any(raw[:, 1:] != raw[:, :-1], axis=2)  # a run ends before each change
@@ -95,10 +98,9 @@ def compact(b: dict, voltages) -> dict:
                  "freeze": (g("pre_cond") > 0) & (g("fix_ions") > 0),
                  "below": np.searchsorted(voltages, first)}.items():  # fmt: skip
         dev[k] = v
-    q = (g("s", "dop") + g("s", "a_fix") - g("s", "c_fix")) / N0
     return {"seg": out, "dev": dev, "h": g("h").astype("f4"),
             "G": (g("G") * g("g_frac")[:, None] / N0).astype("f4"),
-            "q": np.pad(q, ((0, 0), (1, 1))).astype("f4"), "shunt": g("G_shunt"),
+            "shunt": g("G_shunt"),
             "volt": np.asarray(voltages, dtype=float)}  # fmt: skip
 
 
@@ -182,7 +184,7 @@ class Gpu:
 
 
 class Args(C.Structure):
-    _fields_ = [(k, C.c_uint64) for k in ("pts", "st", "lanes", "dev", "seg", "h", "G", "q",
+    _fields_ = [(k, C.c_uint64) for k in ("pts", "st", "lanes", "dev", "seg", "h", "G",
                                           "volt", "J", "its", "queue", "steps")] + [
         (k, C.c_int) for k in ("ndev", "iters", "maxit")]  # fmt: skip
 
@@ -197,8 +199,12 @@ STOPS = {
 }
 
 
+for _k in list(STOPS):  # or a small step that no longer falls: round-off
+    STOPS[_k + "+"] = f"({STOPS[_k]} || ((it) > 3 && (size) < 1e-4 && (s1) < 1e-4 && (size) > 0.1 * (s1)))"
+
+
 def solve(c: dict, gpu: Gpu, lanes=None, iters=16, maxit=60, stop="jaxdd", block=128,
-          poisson_tol="1e-2", real="float", defines=()):  # fmt: skip
+          poisson_tol="1e-2", real="float", order=1, pack=True, defines=()):  # fmt: skip
     """`(J, iterations, info)` of `compact`'s devices; iterations 0 where not converged."""
     n, P = c["h"].shape
     nv = len(c["volt"])
@@ -208,19 +214,20 @@ def solve(c: dict, gpu: Gpu, lanes=None, iters=16, maxit=60, stop="jaxdd", block
     cubin = compile_cubin([
         f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DK={k}",
         f"-DNSEG={c['seg'].shape[1]}", f"-DNV={nv}", f"-DPOISSON_TOL={poisson_tol}",
-        f"-DREAL={real}", f"-DSTOP(size,s1,s2,it)={STOPS[stop]}", *defines])  # fmt: skip
+        f"-DREAL={real}", f"-DORDER={order}", f"-DPACK={int(pack)}", f"-DSTOP(size,s1,s2,it)={STOPS[stop]}", *defines])  # fmt: skip
     t_compile = time.perf_counter() - t0
     mod, fn = C.c_void_p(), C.c_void_p()
     gpu("cuModuleLoadData", C.byref(mod), cubin)
     gpu("cuModuleGetFunction", C.byref(fn), mod, b"curves")
     size = {"float": 4, "double": 8}[real]
-    point, warps = 32 * (3 * 8 + 3 * 4 + size * (3 + 12 + 3 * k)), lanes // 32
+    kept = (8 if pack else 3 * size) * (4 + k)
+    point, warps = 32 * (24 + 8 + 4 * (k > 0) + 3 * size * order + kept), lanes // 32
     point += -point % 8
     lane = np.zeros(lanes, lane_type(f"f{size}"))
     lane["dev"] = -1
     held = {}
     try:
-        held.update({a: gpu.put(c[a]) for a in ("dev", "seg", "h", "G", "q", "volt")})
+        held.update({a: gpu.put(c[a]) for a in ("dev", "seg", "h", "G", "volt")})
         held["pts"] = gpu.alloc(warps * (P - 1) * point)
         held["st"] = gpu.alloc(warps * (P - 1) * 768)
         held.update(lanes=gpu.put(lane), J=gpu.put(np.zeros((n, nv), "f4")),

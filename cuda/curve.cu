@@ -14,7 +14,8 @@
 //   cancellation: N = R - A M, m = N - C, M' = m^-1 N.
 //
 // Compiled at run time by NVRTC (kernel.py) with NP, K (0: no mobile ions, 2: one normalisation
-// per species), NSEG, NV, REAL, POISSON_TOL, STOP.
+// per species), NSEG, NV, REAL, POISSON_TOL, STOP, ORDER (of the extrapolation in the voltage),
+// PACK (the elimination kept at 21 bits a number: 12 of mantissa, enough for a Newton matrix).
 typedef unsigned int u32;
 typedef unsigned char u8;
 typedef REAL real;
@@ -24,7 +25,8 @@ struct Seg {           // a run of points with one material; point i's own value
   float mun, mup;      // mobilities of the edge i -> i+1, in the unit of the rows
   float eps;           // 2 eps V_T / (q N0 L^2)
   float kd, ni2, S, Cn, Cp, nt0, pt0, mask;
-  int end;             // the last point of the run
+  float dop;           // the fixed charge, acceptors positive
+  int end, pad;        // the last point of the run
 };
 struct Dev {
   double v0, vL, dv;   // contacts: v0 + dv Vint, vL - dv Vint (in V_T)
@@ -41,19 +43,24 @@ struct Dev {
 struct Lane {
   double la, lc;       // the ions' normalisations
   double sla, slc;     // ... at the start's solution
-  double V_last, V_before, V;
-  real Ela, Elc;       // their change since the last converged voltage
+  double V, Vh[4];     // the voltage, and the last converged ones, nh + 1 of them
+  real Ea[3], Ec[3];   // the normalisations' changes, as Point's e
   real s1, s2;         // the last two steps' sizes
-  int dev, stage, k, it, fresh, flags;  // stage 0 Poisson, 1 the start's Newton, 2 the scan;
-};                                      // flags 1: ions frozen, 2: the start failed
+  int dev, stage, k, it, fresh, flags, nh, pad;  // stage 0 Poisson, 1 the start's Newton, 2 the
+};                     // scan; flags 1: ions frozen, 2: the start failed
 #define W 32
 struct Point {         // a warp's data at one point
   double v[W], f[W], g[W];
-  real ev[W], ef[W], eg[W];            // the change since the last converged voltage
-  float h[W], G[W], q[W];              // interval, generation, fixed charge
-  real M[9][W], s[3][W];
+  real e[ORDER][3][W];                 // the changes of (v, f, g) since the last converged voltage,
+                                       // from the one before to it, ...
+  float h[W], G[W];                    // interval, generation
 #if K
-  real u[3 * K][W];
+  float q[W];                          // the frozen ions' charge
+#endif
+#if PACK
+  u32 m[2 * (4 + K)][W];               // three numbers in 63 bits: M's rows, s, u's columns
+#else
+  real m[3 * (4 + K)][W];
 #endif
 };
 struct Start { double v[W], f[W], g[W]; };
@@ -103,26 +110,53 @@ INL real weight(real ln, real d, real step, real lf, real fl) {  // solver.densi
   return (ln < lf && d > 0 && ln + log1p(d) > lf) ? real(1) : w;
 }
 
+// Three numbers kept and read back
+#if PACK
+INL u32 cut(float x) { return (__float_as_uint(x) + 0x400u) >> 11; }
+#define KEEP(I_, J_, A_, B_, C_)                                                             \
+  { const u32 a_ = cut(A_), b_ = cut(B_), c_ = cut(C_);                                      \
+    pt[I_].m[2 * (J_)][w] = a_ | b_ << 21; pt[I_].m[2 * (J_) + 1][w] = b_ >> 11 | c_ << 10; }
+#define READ(I_, J_, A_, B_, C_)                                                             \
+  real A_, B_, C_;                                                                           \
+  { const u32 a_ = pt[I_].m[2 * (J_)][w], b_ = pt[I_].m[2 * (J_) + 1][w];                    \
+    A_ = __uint_as_float(a_ << 11); B_ = __uint_as_float((a_ >> 21 | b_ << 11) << 11); C_ = __uint_as_float(b_ >> 10 << 11); }
+#else
+#define KEEP(I_, J_, A_, B_, C_) \
+  { pt[I_].m[3 * (J_)][w] = A_; pt[I_].m[3 * (J_) + 1][w] = B_; pt[I_].m[3 * (J_) + 2][w] = C_; }
+#define READ(I_, J_, A_, B_, C_) \
+  const real A_ = pt[I_].m[3 * (J_)][w], B_ = pt[I_].m[3 * (J_) + 1][w], C_ = pt[I_].m[3 * (J_) + 2][w];
+#endif
+// The history of a value, extrapolated: its change to the new voltage
+INL real ahead(const real* e, const real* c) {
+  real x = c[0] * e[0];
+  for (int o = 1; o < ORDER; ++o) x += c[o] * e[o];
+  return x;
+}
+
 struct Args {
   Point* pts; Start* st; Lane* lanes;
-  const Dev* dev; const Seg* seg; const float *h, *G, *q;
+  const Dev* dev; const Seg* seg; const float *h, *G;
   const double* volt; float* J; u8* its; u32* queue; u32* steps;
   int ndev, iters, maxit;
 };
 
 // The state at point I_ at the start of the pass: as stored; the start's (`turn`); or, at a new
-// voltage (`fresh`), the last two solutions extrapolated, held to the caps
+// voltage (`fresh`), the last solutions extrapolated, held to the caps
 #define LOAD(I_, V_, F_, G_, EV_, EF_, EG_)                                                  \
   double V_, F_, G_; real EV_, EF_, EG_;                                                     \
   if (turn) { V_ = st[I_].v[w]; F_ = st[I_].f[w]; G_ = st[I_].g[w]; EV_ = EF_ = EG_ = 0; }   \
   else {                                                                                     \
     V_ = pt[I_].v[w]; F_ = pt[I_].f[w]; G_ = pt[I_].g[w];                                    \
-    EV_ = pt[I_].ev[w]; EF_ = pt[I_].ef[w]; EG_ = pt[I_].eg[w];                              \
+    EV_ = pt[I_].e[0][0][w]; EF_ = pt[I_].e[0][1][w]; EG_ = pt[I_].e[0][2][w];               \
     if (fresh) {                                                                             \
-      const real n_ = r * (EF_ + EV_), p_ = r * (EG_ - EV_);                                 \
-      EV_ = clamp(r * EV_, 10);                                                              \
-      EF_ = fabs(n_) > 5 ? clamp(n_, 5) - EV_ : r * EF_;                                     \
-      EG_ = fabs(p_) > 5 ? clamp(p_, 5) + EV_ : r * EG_;                                     \
+      EV_ *= co[0]; EF_ *= co[0]; EG_ *= co[0];                                              \
+      for (int o_ = 1; o_ < ORDER; ++o_) {                                                   \
+        EV_ += co[o_] * pt[I_].e[o_][0][w]; EF_ += co[o_] * pt[I_].e[o_][1][w]; EG_ += co[o_] * pt[I_].e[o_][2][w]; \
+      }                                                                                      \
+      const real n_ = EF_ + EV_, p_ = EG_ - EV_;                                             \
+      EV_ = clamp(EV_, 10);                                                                  \
+      EF_ = fabs(n_) > 5 ? clamp(n_, 5) - EV_ : EF_;                                         \
+      EG_ = fabs(p_) > 5 ? clamp(p_, 5) + EV_ : EG_;                                         \
       V_ += (double)EV_; F_ += (double)EF_; G_ += (double)EG_;                               \
     }                                                                                        \
   }
@@ -147,9 +181,10 @@ extern "C" __global__ void curves(Args A) {
       else {
         L.dev = d; D = A.dev[d];
         L.stage = 0; L.it = 0; L.fresh = 0; L.flags = 0; L.k = 0; L.la = L.lc = 0;
-        L.Ela = L.Elc = 0; L.s1 = L.s2 = real(1e30); L.V = D.first;
+        L.nh = 0; L.s1 = L.s2 = real(1e30); L.V = D.first;
+        for (int o = 0; o < 3; ++o) L.Ea[o] = L.Ec[o] = 0;
         const Seg* sg = A.seg + (size_t)d * NSEG;
-        const float *h = A.h + (size_t)d * (NP + 2), *G = A.G + (size_t)d * (NP + 2), *q = A.q + (size_t)d * (NP + 2);
+        const float *h = A.h + (size_t)d * (NP + 2), *G = A.G + (size_t)d * (NP + 2);
         const double va = D.v0 + D.dv * D.first, vb = D.vL - D.dv * D.first;
         double x = 0, sa = 0, sc = 0;
         float in = 0;                                          // the left interval, if in the ions' region
@@ -157,9 +192,12 @@ extern "C" __global__ void curves(Args A) {
           if (i > sg->end) ++sg;
           const float m1 = i == sg->end ? sg[1].mask : sg->mask, hr = sg->mask * m1 > 0 ? h[i] : 0.0f;
           const double v = va + x * (vb - va), ef = D.wl + x * (D.wr - D.wl);
-          pt[i].h[w] = h[i]; pt[i].G[w] = G[i]; pt[i].q[w] = q[i];
+          pt[i].h[w] = h[i]; pt[i].G[w] = G[i];
+#if K
+          pt[i].q[w] = 0;
+#endif
           pt[i].v[w] = v; pt[i].f[w] = -ef - v; pt[i].g[w] = ef + D.gp + v;
-          pt[i].ev[w] = pt[i].ef[w] = pt[i].eg[w] = 0;
+          for (int o = 0; o < ORDER; ++o) pt[i].e[o][0][w] = pt[i].e[o][1][w] = pt[i].e[o][2][w] = 0;
           if (K && sg->mask > 0) { sa += 0.5 * (hr + in) * exp(v); sc += 0.5 * (hr + in) * exp(-v); }
           in = hr; x += h[i];
         }
@@ -171,14 +209,20 @@ extern "C" __global__ void curves(Args A) {
 
     const Seg* const sg = A.seg + (size_t)L.dev * NSEG;
     const bool turn = L.fresh == 2, fresh = L.fresh == 1, poisson = L.stage == 0;
-    real r = 0;
-    if (fresh) {
-      const double den = L.V_last - L.V_before;
-      r = fabs(den) > 1e-9 ? (real)((L.V - L.V_last) / den) : real(0);
-      L.Ela = clamp(r * L.Ela, 5); L.Elc = clamp(r * L.Elc, 5);
-      L.la += L.Ela; L.lc += L.Elc;
+    real co[3] = {0, 0, 0};
+    if (fresh) {                                               // Lagrange's weights, on the changes
+      double l[4] = {0, 0, 0, 0};
+      const int nh = L.nh < ORDER ? L.nh : ORDER;
+      for (int a = 1; a <= nh; ++a) {
+        l[a] = 1;
+        for (int c = 0; c <= nh; ++c) if (c != a) l[a] *= (L.V - L.Vh[c]) / (L.Vh[a] - L.Vh[c]);
+      }
+      co[2] = -l[3]; co[1] = co[2] - l[2]; co[0] = co[1] - l[1];
+      const real a = clamp(ahead(L.Ea, co), 5), c = clamp(ahead(L.Ec, co), 5);
+      for (int o = ORDER - 1; o > 0; --o) { L.Ea[o] = L.Ea[o - 1]; L.Ec[o] = L.Ec[o - 1]; }
+      L.Ea[0] = a; L.Ec[0] = c; L.la += a; L.lc += c;
     }
-    if (turn) { L.la = L.sla; L.lc = L.slc; L.Ela = L.Elc = 0; }
+    if (turn) { L.la = L.sla; L.lc = L.slc; L.Ea[0] = L.Ec[0] = 0; }
 
     // ---- forward: assembly by intervals and the block elimination, the ions' border with it
     Seg S = sg[0];
@@ -220,8 +264,9 @@ extern "C" __global__ void curves(Args A) {
         const real net = pt[i].G[w] - S.kd * (np - S.ni2) - srh;
         const real iden = S.S > 0 ? srh / den : real(0), both = (S.kd + sr) * np;
         const real dRn = both - iden * S.Cn * n, dRp = both - iden * S.Cp * p;
-        real an = 0, ca = 0;
+        real an = 0, ca = 0, fixed = S.dop;
 #if K
+        if (L.flags & 1) fixed += pt[i].q[w];
         if (ions && S.mask > 0) { an = expd(L.la + v0); ca = expd(L.lc - v0); }
 #endif
         // the rows (Poisson, electrons, holes) in the steps of (v, f, g): the off-diagonal
@@ -229,7 +274,7 @@ extern "C" __global__ void curves(Args A) {
         const real sP = 1 / (fl + fu + n + p + an + ca);
         const real a00 = fl * sP, c00 = fu * sP;
         real N00 = -(n + p + an + ca) * sP, N01 = -n * sP, N02 = p * sP;
-        real y0 = -(fu * dv - fl * dvm - (n - p + pt[i].q[w] + an - ca)) * sP;
+        real y0 = -(fu * dv - fl * dvm - (n - p + fixed + an - ca)) * sP;
         real a10 = 0, a11 = 0, a20 = 0, a22 = 0, c10 = 0, c11 = 0, c20 = 0, c22 = 0, y1 = 0, y2 = 0;
         real N10 = 0, N11 = -1, N12 = 0, N20 = 0, N21 = 0, N22 = -1;
         if (!poisson) {                                        // else the quasi-Fermi levels are held
@@ -278,13 +323,16 @@ extern "C" __global__ void curves(Args A) {
         S00 -= b[0] * u[0] + b[1] * u[1] + b[2] * u[2]; S01 -= b[0] * u[3] + b[1] * u[4] + b[2] * u[5];
         S10 -= b[3] * u[0] + b[4] * u[1] + b[5] * u[2]; S11 -= b[3] * u[3] + b[4] * u[4] + b[5] * u[5];
         R0 -= b[0] * s[0] + b[1] * s[1] + b[2] * s[2]; R1 -= b[3] * s[0] + b[4] * s[1] + b[5] * s[2];
-        for (int k = 0; k < 6; ++k) pt[i].u[k][w] = u[k];
+        KEEP(i, 4, u[0], u[1], u[2])
+        KEEP(i, 5, u[3], u[4], u[5])
 #endif
         SOLVE(M[0], M[3], M[6], N00, N10, N20)
         SOLVE(M[1], M[4], M[7], N01, N11, N21)
         SOLVE(M[2], M[5], M[8], N02, N12, N22)
-        for (int k = 0; k < 9; ++k) pt[i].M[k][w] = M[k];
-        for (int k = 0; k < 3; ++k) pt[i].s[k][w] = s[k];
+        KEEP(i, 0, M[0], M[1], M[2])
+        KEEP(i, 1, M[3], M[4], M[5])
+        KEEP(i, 2, M[6], M[7], M[8])
+        KEEP(i, 3, s[0], s[1], s[2])
         if (i == mid) {                                        // the current over the edge mid -> mid + 1
           Jm[0] = n * n0.F; Jm[1] = n * n0.c; Jm[2] = n * n0.e;
           Jm[4] = p * p0.F; Jm[5] = p * p0.c; Jm[6] = -p * p0.e;
@@ -300,17 +348,24 @@ extern "C" __global__ void curves(Args A) {
       const real idet = 1 / (S00 * S11 - S01 * S10);
       z0 = (R0 * S11 - R1 * S01) * idet; z1 = (S00 * R1 - S10 * R0) * idet;
     }
-#define SF(k) (pt[i].s[k][w] - pt[i].u[k][w] * z0 - pt[i].u[3 + (k)][w] * z1)
-#else
-#define SF(k) (pt[i].s[k][w])
 #endif
 // x(i+1) - x(i), from x(i) = (I - M) x(i+1) + s
-#define DIFF(R_, X0_, X1_, X2_) (pt[i].M[3 * (R_)][w] * X0_ + pt[i].M[3 * (R_) + 1][w] * X1_ + pt[i].M[3 * (R_) + 2][w] * X2_ - SF(R_))
+#if K
+#define BORDER(I_) { READ(I_, 4, a0_, a1_, a2_) READ(I_, 5, c0_, c1_, c2_) \
+    d0 += a0_ * z0 + c0_ * z1; d1 += a1_ * z0 + c1_ * z1; d2 += a2_ * z0 + c2_ * z1; }
+#else
+#define BORDER(I_)
+#endif
+#define DIFF(I_)                                                                             \
+  real d0, d1, d2;                                                                           \
+  { READ(I_, 0, m0_, m1_, m2_) READ(I_, 1, m3_, m4_, m5_) READ(I_, 2, m6_, m7_, m8_) READ(I_, 3, s0_, s1_, s2_) \
+    d0 = m0_ * x0 + m1_ * x1 + m2_ * x2 - s0_; d1 = m3_ * x0 + m4_ * x1 + m5_ * x2 - s1_;    \
+    d2 = m6_ * x0 + m7_ * x1 + m8_ * x2 - s2_; BORDER(I_) }
 #if K
     if (poisson && ions) {                                     // a region's step damped as a whole
       real x0 = 0, x1 = 0, x2 = 0, m = 0;
       for (int i = NP; i >= 1; --i) {
-        const real d0 = DIFF(0, x0, x1, x2), d1 = DIFF(1, x0, x1, x2), d2 = DIFF(2, x0, x1, x2);
+        DIFF(i)
         x0 -= d0; x1 -= d1; x2 -= d2; m = fmax(m, fabs(x0));
       }
       if (m > 0) damp = fmin(log1p(m), real(10)) / m;
@@ -321,7 +376,7 @@ extern "C" __global__ void curves(Args A) {
     const real lfl = log((real)D.floor);
     for (int i = NP; i >= 1; --i) {
       if (si > 0 && i <= sg[si - 1].end) S = sg[--si];
-      const real d0 = DIFF(0, x0, x1, x2), d1 = DIFF(1, x0, x1, x2), d2 = DIFF(2, x0, x1, x2);
+      DIFF(i)
       if (i == mid)                                            // c (x(i+1) - x(i)) + F x(i) + e dv
         j = Jm[4] * (1 + x2 - d2 - (x0 - d0)) + Jm[5] * d2 + Jm[6] * d0
             - (Jm[0] * (1 + x1 - d1 + (x0 - d0)) + Jm[1] * d1 + Jm[2] * d0);
@@ -335,13 +390,14 @@ extern "C" __global__ void curves(Args A) {
         const real sf = sn == dn && sv == x0 ? x1 : sn - sv, sg_ = sp == dp && sv == x0 ? x2 : sp + sv;
         size = fmax(size, fmax(fabs(sn) * weight(ln, dn, sn, lfl, D.floor), fabs(sp) * weight(lp, dp, sp, lfl, D.floor)));
         pt[i].f[w] = f + (double)sf; pt[i].g[w] = g + (double)sg_;
-        pt[i].ef[w] = ef + sf; pt[i].eg[w] = eg + sg_;
+        if (fresh) for (int o = ORDER - 1; o > 0; --o) for (int k = 0; k < 3; ++k) pt[i].e[o][k][w] = pt[i].e[o - 1][k][w];
+        pt[i].e[0][0][w] = ev + sv; pt[i].e[0][1][w] = ef + sf; pt[i].e[0][2][w] = eg + sg_;
       }
-      pt[i].v[w] = v + (double)sv; pt[i].ev[w] = ev + sv;
+      pt[i].v[w] = v + (double)sv;
     }
     if (z0 != 0 || z1 != 0) {
       z0 = clamp(z0 * damp, 5); z1 = clamp(z1 * damp, 5);
-      L.la += z0; L.lc += z1; L.Ela += z0; L.Elc += z1;
+      L.la += z0; L.lc += z1; L.Ea[0] += z0; L.Ec[0] += z1;
       size = fmax(size, fmax(fabs(z0), fabs(z1)));
     }
     L.fresh = 0; ++L.it;
@@ -359,26 +415,33 @@ extern "C" __global__ void curves(Args A) {
         if (i > T.end) T = sg[++ti];
         const double v = pt[i].v[w];
         st[i].v[w] = v; st[i].f[w] = pt[i].f[w]; st[i].g[w] = pt[i].g[w];
-        pt[i].ev[w] = pt[i].ef[w] = pt[i].eg[w] = 0;
-        if (fr && T.mask > 0) pt[i].q[w] += expd(L.la + v) - expd(L.lc - v);
+        pt[i].e[0][0][w] = pt[i].e[0][1][w] = pt[i].e[0][2][w] = 0;
+#if K
+        if (fr && T.mask > 0) pt[i].q[w] = expd(L.la + v) - expd(L.lc - v);
+#endif
       }
       L.flags = (fr ? 1 : 0) | (ok ? 0 : 2);
-      L.sla = L.la; L.slc = L.lc; L.Ela = L.Elc = 0;
-      L.V_last = L.V_before = D.first; L.stage = 2; L.k = 0; L.fresh = 1;
+      L.sla = L.la; L.slc = L.lc; L.Ea[0] = L.Ec[0] = 0;
+      L.nh = 0; L.Vh[0] = D.first; L.stage = 2; L.k = 0; L.fresh = 1;
       if (up == 0) L.fresh = 2;
     } else {
       const size_t at = (size_t)L.dev * NV + (L.k < up ? D.below + L.k : NV - 1 - L.k);
       A.J[at] = D.jn * j; A.its[at] = (ok && !(L.flags & 2)) ? it : 0;
-      if (ok) { L.V_before = L.V_last; L.V_last = L.V; }
+      if (ok) {
+        if (fabs(L.V - L.Vh[0]) > 1e-9) {
+          for (int o = 3; o > 0; --o) L.Vh[o] = L.Vh[o - 1];
+          L.nh = L.nh < 3 ? L.nh + 1 : 3;
+        } else L.nh = 0;                                       // the start's own voltage again
+        L.Vh[0] = L.V;
+      }
       else {                                                   // back to the last converged solution
         for (int i = 1; i <= NP; ++i) {
-          pt[i].v[w] -= pt[i].ev[w]; pt[i].f[w] -= pt[i].ef[w]; pt[i].g[w] -= pt[i].eg[w];
-          pt[i].ev[w] = pt[i].ef[w] = pt[i].eg[w] = 0;
+          pt[i].v[w] -= pt[i].e[0][0][w]; pt[i].f[w] -= pt[i].e[0][1][w]; pt[i].g[w] -= pt[i].e[0][2][w];
         }
-        L.la -= L.Ela; L.lc -= L.Elc; L.Ela = L.Elc = 0; L.V_before = L.V_last;
+        L.la -= L.Ea[0]; L.lc -= L.Ec[0]; L.nh = 0;
       }
       ++L.k; L.fresh = 1;
-      if (L.k == up) { L.fresh = 2; L.V_last = L.V_before = D.first; }
+      if (L.k == up) { L.fresh = 2; L.nh = 0; L.Vh[0] = D.first; }
       if (L.k == NV) { L.dev = -1; continue; }
     }
     L.V = A.volt[L.k < up ? D.below + L.k : NV - 1 - L.k];

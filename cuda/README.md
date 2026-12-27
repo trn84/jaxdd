@@ -11,6 +11,7 @@ python cuda/bench.py 49152 1024 --hard   # the devices of validation/hard.py
 python cuda/bench.py 4096 --double    # FP64 throughout, for comparison
 python cuda/bench.py 393216 --lanes 384 --regs 168 --iters 32   # the settings for an A100
 python cuda/bench_transients.py       # 16384 transients each of two ZimT inputs
+python cuda/bench_transients.py 8192 16 --derivatives   # with the derivatives in 16 parameters
 ```
 
 It needs no compiler and no wheel: NVRTC, which `jax[cuda12]` installs, compiles the kernel at run
@@ -97,12 +98,40 @@ that by the grid's error. All devices converge in FP32.
 - A device is solved again in FP64 where a step does not converge or the current differs by more
   than 1e-4 of its scale along the device.
 
+### Derivatives
+
+`compact(batch, tangents)` takes the derivatives of the batch in any number of parameters (`jax.jvp`
+of what makes the batch) and `solve` then gives `dV` and `dJ`, the derivatives of every step's
+voltage and current. In the 16 parameters of `bench_transients.py` (rates, mobilities, permittivity,
+bands, traps, work functions, thickness, light, series resistance):
+
+| Input | Kernel, transients/s | Error of a curve over its largest value: median | at most |
+|---|---|---|---|
+| `zimt_tpv_light` | 3000 | 2e-5 | 1e-2 (the thickness) |
+| `zimt_trapfiles_photo_light` | 1500 | 6e-6 | 6e-2 (`N_c`, 6e-3 of 250 A/m²) |
+
+In FP64 throughout no error is above 2e-3. The JAX solver with `jax.jvp` makes 10 and 5 transients/s
+at the reference's batch of 16, and gains by larger ones: with 9 trap levels and 13 parameters it
+levels off at 46/s, where the kernel makes 3600/s.
+
+- The Newton matrix is the residual's derivative in the state. The derivative in a parameter is the
+  solution for one more right-hand side, which goes along in the two sweeps of a step's last
+  Newton step. From step to step the derivatives of the state and of every trap's occupation are
+  carried on.
+- In FP32 what is solved for is their change over the step, and their differences between
+  neighbouring points are kept beside them. Without the first the error is 1e-2 at the median,
+  without the second up to 0.2 of the signal in weak light.
+- The threads of a warp wait for each other before such a step. It costs about eight others, and
+  128 threads per multiprocessor are the fastest: more spill beyond the L1 cache.
+- Not possible are derivatives that move the grid's relative intervals (one layer's thickness of
+  several), the temperature, the light of single steps or their voltages.
+
 ## What it does not do
 
-Refused with an error by `curve.cu`: other statistics than Boltzmann's, interface traps, charged traps and trap
-levels, finite surface recombination, free surfaces, field-dependent mobility and generation,
-Auger, ions bounded by their sites, several ion regions, ions up to a contact, anions and cations
-that differ. It has no external voltage with a series resistance either (`external_voltages` gives
+Refused with an error by `curve.cu`: other statistics than Boltzmann's, interface traps, charged
+traps and trap levels, finite surface recombination, free surfaces, field-dependent mobility and
+generation, Auger, ions bounded by their sites, several ion regions, ions up to a contact, anions
+and cations that differ. It has no external voltage with a series resistance either (`external_voltages` gives
 it from the currents). `transient.cu` has the trap levels and the resistance, but no mobile ions at
-all, and refuses the rest of the list. Neither has derivatives, several GPUs or the start's
-fallback stages.
+all, and refuses the rest of the list. `curve.cu` has no derivatives, and neither has several GPUs
+or the start's fallback stages.

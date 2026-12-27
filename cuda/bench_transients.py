@@ -1,6 +1,7 @@
 """The CUDA kernel's transients per second, and its voltages and currents against jaxdd's.
 
-    python cuda/bench_transients.py [transients=16384] [distinct=256] [--lanes 256] [--regs 0]
+    python cuda/bench_transients.py [transients=16384] [distinct=256] [--lanes N] [--regs N]
+    python cuda/bench_transients.py 8192 32 --derivatives     # with those in 16 parameters
 
 Two of the committed ZimT inputs, their devices drawn as `validation/transient_bench.py` draws
 them: the photovoltage after a pulse at the open circuit (`zimt_tpv_light`) and a light pulse on a
@@ -20,28 +21,114 @@ from pathlib import Path
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation"))
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 from kernel import Gpu
 from transient import compact, program, solve, take
 from transient_bench import variant_setups  # validation's
 
-from jaxdd import build_device, prepare, read_tvg, solve_transient
+from jaxdd import build_device, device_parameters, device_tree, prepare, read_tvg, solve_transient
 
 CASES = ("zimt_tpv_light", "zimt_trapfiles_photo_light")
+
+# What the derivatives are in: a parameter, its layer (None: all of them, or none), and the unit of
+# its step, relative to the parameter (0) or absolute (eV, ohm m^2)
+PARAMETERS = (("k_direct", 1, 0), ("mu_n", 1, 0), ("mu_p", 1, 0), ("eps_r", 1, 0), ("E_c", 1, 0.1),
+              ("E_v", 1, 0.1), ("N_c", None, 0), ("N_D", 0, 0), ("N_t_bulk", 1, 0),
+              ("C_n_bulk", 1, 0), ("E_t_bulk", 1, 0.1), ("W_L", None, 0.1), ("W_R", None, 0.1),
+              ("L", None, 0), ("gen_G", None, 0), ("R_series", None, 1e-3))  # fmt: skip
+
+
+def with_tangents(setups) -> tuple[dict, list[dict]]:
+    """The batch of `setups` and its derivatives in each of `PARAMETERS`, by `jax.jvp`."""
+    parts = [device_parameters(s) for s in setups]
+    params = jax.tree.map(lambda *v: jnp.stack([jnp.asarray(x, float) for x in v]),
+                          *(p for _, p in parts))  # fmt: skip
+    make = jax.jit(jax.vmap(lambda p: device_tree(parts[0][0], p)))
+    tangents = []
+    for name, layer, unit in PARAMETERS:
+        v = params[name]
+        step = jnp.full_like(v, unit) if unit else v
+        if "bulk_trap_E" in params and name in ("E_t_bulk", "N_t_bulk"):  # the file's levels
+            name = {"E_t_bulk": "bulk_trap_E", "N_t_bulk": "bulk_trap_N"}[name]
+            step = jnp.full_like(params[name], unit) if unit else params[name]
+        if layer is not None:
+            of_layer = jnp.arange(step.shape[1]) == layer
+            step = step * of_layer.reshape(-1, *[1] * (step.ndim - 2))
+        zero = jax.tree.map(jnp.zeros_like, params)
+        batch, d = jax.jvp(make, (params,), (dict(zero, **{name: step}),))
+        tangents.append(d)
+    return batch, tangents
+
+
+def derivatives(setups, tvg, gpu, a) -> None:
+    """The rate with the derivatives, and these against `jax.jvp` through `solve_transient`."""
+    n = len(setups)
+    batch, tangents = with_tangents(setups)
+    batch["curr_diff"] = jnp.ones(n)
+    for d in tangents:
+        d["curr_diff"] = jnp.zeros(n)
+
+    def real(tree):  # without the leaves that no derivative reaches (JAX's float0)
+        return {k: real(v) if isinstance(v, dict) else np.asarray(v) for k, v in tree.items()
+                if isinstance(v, dict) or v.dtype != jax.dtypes.float0}  # fmt: skip
+
+    host = jax.tree.map(np.asarray, batch)
+    rows = [np.broadcast_to(v, (n, len(tvg.t))) for v in (
+        tvg.t, tvg.Vext, tvg.oc, tvg.G_frac, np.zeros(len(tvg.t), bool))]  # fmt: skip
+    c, steps = compact(host, [real(d) for d in tangents]), program(*rows)
+    many = np.resize(np.arange(n), a.transients)
+    its, info = solve(take(c, many), steps[many], gpu, lanes=a.lanes, regs=a.regs)[2:]
+    stacked = jax.tree.map(lambda *v: v[0] if v[0].dtype == jax.dtypes.float0 else jnp.stack(v),
+                           *tangents)  # fmt: skip
+    axes = jax.tree.map(lambda v: None if v.dtype == jax.dtypes.float0 else 0, stacked)
+
+    @jax.jit
+    def reference(batch, stacked):
+        def outputs(b):
+            r = solve_transient(b, tvg, ions=False, vint=True)
+            return r.V_ext, r.J_ext
+
+        return jax.vmap(lambda d: jax.jvp(outputs, (batch,), (d,))[1], in_axes=(axes,))(stacked)
+
+    reference(batch, stacked)
+    t = time.perf_counter()
+    dV, dJ = (np.moveaxis(np.asarray(v), 0, -1) for v in reference(batch, stacked))
+    t = time.perf_counter() - t
+    print(f"  with the derivatives in {len(PARAMETERS)} parameters: "
+          f"{a.transients / info['seconds']:.0f} transients/s (jaxdd at batch {n}: {n / t:.1f}); "
+          f"{(its == 0).any(1).sum()} unconverged, "
+          f"{info['again']} solved again in FP64")  # fmt: skip
+    good = (its[:n] > 0).all(1)
+    for name, mine, ref in (("V", info["dV"][:n], dV), ("J", info["dJ"][:n], dJ)):
+        own, off = np.abs(ref).max(1)[good], np.abs(mine - ref).max(1)[good]
+        if own.max() < 1e-3:  # V where it is given, J at the open circuit
+            continue
+        off = np.where(own > 1e-5 * np.median(own), off / np.maximum(own, 1e-30), 0)
+        worst = " ".join(f"{p[0]} {v:.0e}" for p, v in zip(PARAMETERS, off.max(0), strict=True))
+        print(f"  d{name} against jaxdd, a curve's largest error over its largest value: "
+              f"{np.median(off):.1e} at the median; at most, by parameter: {worst}")  # fmt: skip
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("transients", type=int, nargs="?", default=16384)
     p.add_argument("distinct", type=int, nargs="?", default=256)
-    p.add_argument("--lanes", type=int, default=256, help="per streaming multiprocessor")
+    p.add_argument("--lanes", type=int, help="per streaming multiprocessor")
     p.add_argument("--regs", type=int, default=0, help="the registers of a thread at most")
+    p.add_argument("--derivatives", action="store_true", help="in PARAMETERS; few `distinct`")
     a = p.parse_args()
     gpu = Gpu()
     for case in CASES:
         setups = variant_setups(case, a.distinct)
         for layer in (y for s in setups for y in s.layers):
             layer.raw.update(N_t_int="0", intTrapFile="none")
+        if a.derivatives:
+            print(f"{case}:")
+            tvg = read_tvg(setups[0])
+            derivatives(setups, dataclasses.replace(tvg, track=np.zeros(len(tvg.t), int)), gpu, a)
+            continue
         batch = prepare([build_device(s) for s in setups])
         batch["curr_diff"] = np.ones(a.distinct)
         tvg = read_tvg(setups[0])

@@ -1,0 +1,256 @@
+"""J-V curves of `jaxdd.batch.prepare`'s devices by the CUDA kernel `curve.cu` (prototype).
+
+The kernel is compiled at run time by NVRTC, which the `jax[cuda12]` wheels bring, and launched
+through the driver's own API (`libcuda`), both by ctypes: no compiler, no wheel of its own.
+"""
+
+from __future__ import annotations
+
+import ctypes as C
+import glob
+import os
+import site
+import time
+from pathlib import Path
+
+import numpy as np
+
+Q = 1.6022e-19  # jaxdd.constants, SIMsalabim's
+N0 = 1e20  # the unit of the densities, m^-3
+MU0 = 1e-4  # the unit of the mobilities, m^2/Vs
+SEG = np.dtype([("on", "f8"), ("op", "f8"), ("mun", "f4"), ("mup", "f4"), ("eps", "f4"),
+                ("kd", "f4"), ("ni2", "f4"), ("S", "f4"), ("Cn", "f4"), ("Cp", "f4"),
+                ("nt0", "f4"), ("pt0", "f4"), ("mask", "f4"), ("end", "i4")])  # fmt: skip
+DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR", "wl", "wr",
+                                    "gp", "first", "tot")]
+               + [(k, "f4") for k in ("vol", "jn", "hl", "floor")]
+               + [("freeze", "i4"), ("below", "i4")])  # fmt: skip
+def lane_type(r):  # the kernel's `Lane` and the bytes of its `Point`, with FP32 or FP64 matrices
+    return np.dtype([("d", "f8", 7), ("f", r, 4), ("dev", "i4"), ("rest", "i4", 5)])
+
+
+#: The leaves of `prepare`'s `s` that the kernel knows; a device with another is refused.
+KNOWN = {"fac_l", "fac_m", "fac_u", "hm", "hp", "fac", "mun_m", "mun_p", "mup_m", "mup_p", "offn",
+         "offp", "dop", "kd", "ni2", "Nt", "Cn", "Cp", "nt0", "pt0", "G", "a_mask", "c_mask",
+         "a_fix", "c_fix", "n_floor", "mua_m", "mua_p", "muc_m", "muc_p", "sP", "sC"}  # fmt: skip
+HERE = Path(__file__).parent
+
+
+# ---- the devices, as the kernel reads them
+def compact(b: dict, voltages) -> dict:
+    """`prepare`'s batch as the kernel's arrays: the material by runs of equal points, the
+    interval, the generation and the fixed charge by point."""
+
+    def g(*keys):
+        v = b
+        for k in keys:
+            v = v[k]
+        return np.asarray(v, dtype=float)
+
+    if extra := set(b["s"]) - KNOWN:
+        raise ValueError(f"not in the prototype: {sorted(extra)}")
+    slots = g("ion", "a_slots")
+    if np.any(g("free")) or g("s", "Nt").ndim > 2 or slots.shape[1] > 1:
+        raise ValueError("not in the prototype: free ends, trap levels, several ion regions")
+    if not (np.array_equal(slots, g("ion", "c_slots"))
+            and np.array_equal(g("ion", "a_totals"), g("ion", "c_totals"))):  # fmt: skip
+        raise ValueError("not in the prototype: anions and cations that differ")
+    mask = slots[:, 0]
+    if np.any(mask[:, [0, -1]]):
+        raise ValueError("not in the prototype: mobile ions up to a contact")
+    n, P = g("x").shape
+    vt = g("Vt")
+    Vt, L = vt[:, None], g("L")[:, None]
+    r = {k: g("rec", k) for k in ("kd", "ni2", "Nt", "Cn", "Cp", "nt0", "pt0")}
+    seg = np.zeros((n, P), SEG)
+    for k, v in {"on": g("offset_n") / Vt - np.log(N0), "op": g("offset_p") / Vt + np.log(N0),
+                 "mun": g("mu_n") / MU0, "mup": g("mu_p") / MU0,
+                 "eps": 2 * g("eps") * Vt / (Q * N0 * L**2), "kd": r["kd"] * N0,
+                 "ni2": r["ni2"] / N0**2, "S": r["Nt"] * r["Cn"] * 1e16 * r["Cp"],
+                 "Cn": r["Cn"] * 1e16, "Cp": r["Cp"] * 1e16, "nt0": r["nt0"] / N0,
+                 "pt0": r["pt0"] / N0, "mask": mask}.items():  # fmt: skip
+        seg[k] = v
+    raw = seg.view("u1").reshape(n, P, SEG.itemsize)
+    new = np.any(raw[:, 1:] != raw[:, :-1], axis=2)  # a run ends before each change
+    out = np.zeros((n, new.sum(1).max() + 1), SEG)
+    out["end"] = P
+    for d in range(n):
+        last = np.append(np.flatnonzero(new[d]), P - 1)
+        out[d, : len(last)] = seg[d, last]
+        out["end"][d, : len(last)] = last
+    dev = np.zeros(n, DEV)
+    first = np.where(g("pre_cond") > 0, g("V_pre"), voltages[0])
+    # `solver._initial`: ln n = ln N_c - (E_F - E_c)/V_T, ln p = 2 ln n_i - ln n, E_F linear
+    ln_n = np.log(g("N_c")[:, 0]) + g("E_c")[:, 0] / vt  # + (-E_F)/V_T
+    ref_n = ln_n - g("offset_n")[:, 0] / vt
+    ref_p = 2 * np.log(g("ni")[:, 0]) - ln_n + g("offset_p")[:, 0] / vt
+    for k, v in {"v0": g("V0") / vt, "vL": g("VL") / vt, "dv": 0.5 * g("left_elec") / vt,
+                 "lnL": g("ln_n_left") - np.log(N0), "lpL": g("ln_p_left") - np.log(N0),
+                 "lnR": g("ln_n_right") - np.log(N0), "lpR": g("ln_p_right") - np.log(N0),
+                 "wl": g("W_L") / vt - ref_n, "wr": g("W_R") / vt - ref_n, "gp": ref_n + ref_p,
+                 "first": first, "tot": g("ion", "a_totals")[:, 0] / N0,
+                 "vol": 0.5 * L[:, 0] ** 2 / (vt * MU0),
+                 "jn": -g("left_elec") * Q * MU0 * vt * N0 / L[:, 0], "hl": L[:, 0],
+                 "floor": g("s", "n_floor")[:, 0] / N0,
+                 "freeze": (g("pre_cond") > 0) & (g("fix_ions") > 0),
+                 "below": np.searchsorted(voltages, first)}.items():  # fmt: skip
+        dev[k] = v
+    q = (g("s", "dop") + g("s", "a_fix") - g("s", "c_fix")) / N0
+    return {"seg": out, "dev": dev, "h": g("h").astype("f4"),
+            "G": (g("G") * g("g_frac")[:, None] / N0).astype("f4"),
+            "q": np.pad(q, ((0, 0), (1, 1))).astype("f4"), "shunt": g("G_shunt"),
+            "volt": np.asarray(voltages, dtype=float)}  # fmt: skip
+
+
+def take(c: dict, idx) -> dict:
+    return {k: v if k == "volt" else v[idx] for k, v in c.items()}
+
+
+# ---- NVRTC and the driver
+def _nvrtc():
+    for d in site.getsitepackages():
+        for p in sorted(glob.glob(f"{d}/nvidia/cuda_nvrtc/lib/libnvrtc.so.1*")):
+            return C.CDLL(p)
+    return C.CDLL(os.environ.get("NVRTC", "libnvrtc.so"))
+
+
+def compile_cubin(options: list[str]) -> bytes:
+    rtc = _nvrtc()
+    prog, size = C.c_void_p(), C.c_size_t()
+    source = (HERE / "curve.cu").read_text()
+    rtc.nvrtcCreateProgram(C.byref(prog), source.encode(), b"curve.cu", 0, None, None)
+    opts = (C.c_char_p * len(options))(*(o.encode() for o in options))
+    err = rtc.nvrtcCompileProgram(prog, len(options), opts)
+    rtc.nvrtcGetProgramLogSize(prog, C.byref(size))
+    log = C.create_string_buffer(size.value)
+    rtc.nvrtcGetProgramLog(prog, log)
+    if err:
+        raise RuntimeError(log.value.decode())
+    rtc.nvrtcGetCUBINSize(prog, C.byref(size))
+    cubin = C.create_string_buffer(size.value)
+    rtc.nvrtcGetCUBIN(prog, cubin)
+    return cubin.raw
+
+
+class Gpu:
+    """The first GPU by the driver's API."""
+
+    _V2 = ("cuMemAlloc", "cuMemFree", "cuMemcpyHtoD", "cuMemcpyDtoH")
+
+    def __init__(self, ordinal=0):
+        self.cu = C.CDLL("libcuda.so.1")
+        self("cuInit", 0)
+        dev, ctx = C.c_int(), C.c_void_p()
+        self("cuDeviceGet", C.byref(dev), ordinal)
+        self("cuDevicePrimaryCtxRetain", C.byref(ctx), dev)
+        self("cuCtxSetCurrent", ctx)
+        name = C.create_string_buffer(99)
+        self("cuDeviceGetName", name, 99, dev)
+        self.name = name.value.decode()
+
+        def attr(k):
+            v = C.c_int()
+            self("cuDeviceGetAttribute", C.byref(v), k, dev)
+            return v.value
+
+        self.sms, self.arch = attr(16), f"sm_{attr(75)}{attr(76)}"
+
+    def __call__(self, name, *args):
+        if e := getattr(self.cu, name + "_v2" * (name in self._V2))(*args):
+            text = C.c_char_p()
+            self.cu.cuGetErrorString(e, C.byref(text))
+            raise RuntimeError(f"{name}: {text.value.decode()}")
+
+    def alloc(self, size):
+        p = C.c_uint64()
+        self("cuMemAlloc", C.byref(p), C.c_size_t(int(size)))
+        return p
+
+    def put(self, a):
+        a = np.ascontiguousarray(a)
+        p = self.alloc(a.nbytes)
+        self.write(p, a)
+        return p
+
+    def write(self, p, a):
+        self("cuMemcpyHtoD", p, a.ctypes.data_as(C.c_void_p), C.c_size_t(a.nbytes))
+
+    def get(self, p, shape, dtype):
+        a = np.empty(shape, dtype)
+        self("cuMemcpyDtoH", a.ctypes.data_as(C.c_void_p), p, C.c_size_t(a.nbytes))
+        return a
+
+
+class Args(C.Structure):
+    _fields_ = [(k, C.c_uint64) for k in ("pts", "st", "lanes", "dev", "seg", "h", "G", "q",
+                                          "volt", "J", "its", "queue", "steps")] + [
+        (k, C.c_int) for k in ("ndev", "iters", "maxit")]  # fmt: skip
+
+
+#: When a voltage is converged. `jaxdd`: the quadratic regime (`batch.QUADRATIC_TOL`), or a step
+#: at FP32's round-off. `fast`: where Newton converges quadratically, the step after this one,
+#: size^3/s1^2, would be below 1e-7.
+STOPS = {
+    "jaxdd": "((it) > 1 && (size) < 1e-5 && ((size) < 1e-2 * (s1) || (size) < 3e-6))",
+    "fast": "((it) > 1 && ((size) < 3e-6 || ((size) < 1e-3 && (size) < 0.1 * (s1)"
+    " && (size) * ((size) / (s1)) * ((size) / (s1)) < 1e-7)))",
+}
+
+
+def solve(c: dict, gpu: Gpu, lanes=None, iters=16, maxit=60, stop="jaxdd", block=128,
+          poisson_tol="1e-2", real="float", defines=()):  # fmt: skip
+    """`(J, iterations, info)` of `compact`'s devices; iterations 0 where not converged."""
+    n, P = c["h"].shape
+    nv = len(c["volt"])
+    k = 2 if np.any(c["dev"]["tot"] > 0) else 0
+    lanes = min(lanes or gpu.sms * 256, -(-n // block) * block)
+    t0 = time.perf_counter()
+    cubin = compile_cubin([
+        f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DK={k}",
+        f"-DNSEG={c['seg'].shape[1]}", f"-DNV={nv}", f"-DPOISSON_TOL={poisson_tol}",
+        f"-DREAL={real}", f"-DSTOP(size,s1,s2,it)={STOPS[stop]}", *defines])  # fmt: skip
+    t_compile = time.perf_counter() - t0
+    mod, fn = C.c_void_p(), C.c_void_p()
+    gpu("cuModuleLoadData", C.byref(mod), cubin)
+    gpu("cuModuleGetFunction", C.byref(fn), mod, b"curves")
+    size = {"float": 4, "double": 8}[real]
+    point, warps = 32 * (3 * 8 + 3 * 4 + size * (3 + 12 + 3 * k)), lanes // 32
+    point += -point % 8
+    lane = np.zeros(lanes, lane_type(f"f{size}"))
+    lane["dev"] = -1
+    held = {}
+    try:
+        held.update({a: gpu.put(c[a]) for a in ("dev", "seg", "h", "G", "q", "volt")})
+        held["pts"] = gpu.alloc(warps * (P - 1) * point)
+        held["st"] = gpu.alloc(warps * (P - 1) * 768)
+        held.update(lanes=gpu.put(lane), J=gpu.put(np.zeros((n, nv), "f4")),
+                    its=gpu.put(np.zeros((n, nv), "u1")), queue=gpu.put(np.zeros(1, "u4")),
+                    steps=gpu.put(np.zeros(2, "u4")))  # fmt: skip
+        args = Args(**{a: p.value for a, p in held.items()}, ndev=n, iters=iters, maxit=maxit)
+        params = (C.c_void_p * 1)(C.cast(C.pointer(args), C.c_void_p))
+        gpu("cuCtxSynchronize")
+        total, launches, longest = 0, 0, 0.0
+        t0 = time.perf_counter()
+        while True:  # short launches: the card also draws the desktop
+            t1 = time.perf_counter()
+            gpu.write(held["steps"], np.zeros(2, "u4"))
+            gpu("cuLaunchKernel", fn, lanes // block, 1, 1, block, 1, 1, 0, None, params, None)
+            steps, alive = gpu.get(held["steps"], 2, "u4")
+            longest = max(longest, time.perf_counter() - t1)
+            total, launches = total + int(steps), launches + 1
+            if not alive:
+                break
+            if launches * iters > nv * maxit * (n // lanes + 2):
+                raise RuntimeError("the kernel does not finish")
+        J = gpu.get(held["J"], (n, nv), "f4")
+        its = gpu.get(held["its"], (n, nv), "u1")
+        seconds = time.perf_counter() - t0
+    finally:
+        for p in held.values():
+            gpu("cuMemFree", p)
+        gpu("cuModuleUnload", mod)
+    info = {"seconds": seconds, "compile": t_compile, "steps": total, "launches": launches,
+            "longest": longest, "lanes": lanes, "K": k,
+            "busy": total / (launches * iters * lanes),
+            "bytes": warps * (P - 1) * (point + 768)}  # fmt: skip
+    return J + c["shunt"][:, None] * c["volt"], its, info

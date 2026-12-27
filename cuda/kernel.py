@@ -208,14 +208,14 @@ class Kernel:
     """`curve.cu` compiled for one shape of the devices, and run on them."""
 
     def __init__(self, gpu, NP, runs, nv, ions, frozen, stop="one", order=2, real="float",
-                 pack=True, poisson_tol="1e-2", spread=1e-5):  # fmt: skip
+                 pack=True, poisson_tol="1e-2", spread=1e-5, regs=0):  # fmt: skip
         self.gpu, self.NP = gpu, NP
         pack = pack and real == "float"
         cubin = compile_cubin([
             f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={NP}", f"-DK={2 * ions}",
             f"-DNSEG={runs}", f"-DNV={nv}", f"-DPOISSON_TOL={poisson_tol}", f"-DREAL={real}",
             f"-DORDER={order}", f"-DPACK={int(pack)}", f"-DFROZEN={int(frozen)}",
-            f"-DSPREAD={spread}",
+            f"-DSPREAD={spread}", *([f"-maxrregcount={regs}"] if regs else []),
             f"-DSTOP(size,s1,s2,it)=({STOPS.get(stop, stop)} || {_ROUND_OFF})"])  # fmt: skip
         self.mod, self.fn = C.c_void_p(), C.c_void_p()
         gpu("cuModuleLoadData", C.byref(self.mod), cubin)
@@ -294,8 +294,8 @@ def solve(c: dict, gpu: Gpu, again=True, **options):
 
 def one_pass(c: dict, gpu: Gpu, lanes=256, iters=8, maxit=60, scanit=60, block=128, **options):
     """`solve` in one precision, `lanes` per streaming multiprocessor. `options`: `Kernel`'s.
-    The seconds are the kernels' and
-    their launches', without the compilation and the copies to and from the card."""
+    The seconds are the kernels' and their launches', without the compilation and the copies to
+    and from the card."""
     n, P = c["h"].shape
     nv = len(c["volt"])
     # The devices with ions first (those to be frozen for their start only), then the others

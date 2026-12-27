@@ -1,6 +1,7 @@
 """The CUDA kernel's J-V curves per second, and its currents against the JAX solver's.
 
-    python cuda/bench.py [curves] [distinct] [--hard] [--double] [--lanes 256] [--no-jax]
+    python cuda/bench.py [curves] [distinct] [--hard] [--double] [--lanes 256] [--regs 0]
+                         [--iters 8] [--no-jax]
 
 `distinct` devices of `validation/bench.py` (`--hard`: of `validation/hard.py`) are built and
 repeated to `curves`. The JAX solver runs the first 1024 of them: its rate at that batch, and its
@@ -35,6 +36,8 @@ def main() -> None:
     p.add_argument("--double", action="store_true")
     p.add_argument("--no-jax", action="store_true")
     p.add_argument("--lanes", type=int, default=256, help="per streaming multiprocessor")
+    p.add_argument("--regs", type=int, default=0, help="the registers of a thread at most")
+    p.add_argument("--iters", type=int, help="Newton steps of a lane per launch")
     a = p.parse_args()
 
     t = time.perf_counter()
@@ -47,7 +50,8 @@ def main() -> None:
 
     gpu = Gpu()
     many = take(c, np.resize(np.arange(a.distinct), a.curves))
-    options = {"lanes": a.lanes, **({"real": "double", "iters": 2} if a.double else {})}
+    options = {"lanes": a.lanes, "regs": a.regs, "iters": a.iters or (2 if a.double else 8),
+               "real": "double" if a.double else "float"}  # fmt: skip
     for _ in range(3):
         t = time.perf_counter()
         J, its, info = solve(many, gpu, **options)

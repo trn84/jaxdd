@@ -8,6 +8,7 @@ use it, and the JAX solver is its reference.
 python cuda/bench.py                  # 98304 curves of 2048 devices, and the comparison with JAX
 python cuda/bench.py 49152 1024 --hard   # the devices of validation/hard.py
 python cuda/bench.py 4096 --double    # FP64 throughout, for comparison
+python cuda/bench.py 393216 --lanes 384 --regs 168 --iters 32   # the settings for an A100
 ```
 
 It needs no compiler and no wheel: NVRTC, which `jax[cuda12]` installs, compiles the kernel at run
@@ -15,27 +16,33 @@ time (about 0.5 s), and `kernel.py` launches it through the driver's library by 
 
 ## Results
 
-RTX 4070 Ti SUPER, 400 points, 61 voltages, FP32 with an FP64 state:
+400 points, 61 voltages, FP32 with an FP64 state. The A100 is the 40 GB version (SXM4), with the
+settings above (FP64: `--double --lanes 512 --iters 8`):
 
-| Devices | Kernel, curves/s | JAX solver at batch 1024, curves/s | Error of the current: median, most |
+| Devices | A100, curves/s | RTX 4070 Ti SUPER, curves/s | Error of the current: median, most |
 |---|---|---|---|
-| `validation/bench.py` | 44 000 | 830 | 2e-8, 6e-6 |
-| those of them without ions | 60 000 | | 2e-8, 5e-7 |
-| `validation/hard.py` | 17 000 | 440 | 1e-8, 4e-4 |
+| `validation/bench.py` | 83 000 | 44 000 | 2e-8, 6e-6 |
+| those of them without ions | 111 000 | 60 000 | 2e-8, 5e-7 |
+| `validation/hard.py` | 59 000 | 17 000 | 1e-8, 4e-4 |
+| `validation/bench.py`, FP64 throughout | 29 000 | 1700 | 8e-9, 1e-7 |
+| the JAX solver, `validation/bench.py` | 2800 | 1020 | |
+| the JAX solver, `validation/hard.py`, batch 1024 | 810 | 440 | |
 
-The JAX solver reaches about 1020 on the first set at batch 8192. The error is against its strict
-solution, over the current's scale (`J_scale + |J|`). Every voltage converges. Of 1024 hard
-devices, 23 are solved again in FP64 and 9 have a voltage with an error above 1e-4, those looked
-at all above 1 V. In FP64 throughout the errors are at most 4e-7 on both sets, at 1700 and 900
-curves/s.
+The JAX solver's rates on the first set are at a large batch (16384 on the A100, 8192 on the RTX);
+at batch 1024 they are 1650 and 830. The error is against its strict solution, over the current's
+scale (`J_scale + |J|`). Every voltage converges. Of 1024 hard devices, 23 are solved again in FP64
+and 9 have a voltage with an error above 1e-4, those looked at all above 1 V. In FP64 throughout
+the hard devices' errors are at most 4e-7, at 900 curves/s on the RTX.
 
 The rates are the kernels' and their launches'. With the compilation and the copies to and from
-the card it is 27 000 curves/s for 98 304 curves. Building the devices in Python (4 to 9 ms each)
-is in neither, and is far slower than solving them.
+the card it is 61 000 curves/s on the A100 (393 216 curves) and 27 000 on the RTX (98 304). Building
+the devices in Python (4 to 9 ms each) is in neither, and is far slower than solving them.
 
-The card's memory is the limit: a grid point takes about 200 bytes per Newton step, some 500 GB/s
-of the card's 672. **Not measured:** an A100 has three times that bandwidth (2 TB/s), which would
-give about 130 000 curves/s if it is the limit there too.
+What limits the rate differs. A grid point takes about 200 bytes per Newton step. On the RTX that
+is some 500 GB/s of the card's 672, and its memory is the limit. On the A100 it is about half of
+its 1.55 TB/s, and the threads that fit into the registers are the limit: 256 per streaming
+multiprocessor as compiled, 384 with at most 168 registers each (`--regs`), which is 9 % faster.
+Still more threads with fewer registers are slower there, and on the RTX no such limit helps.
 
 ## Why it is fast
 

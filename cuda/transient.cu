@@ -1,7 +1,7 @@
 // Transients of a queue of devices without mobile ions in one CUDA kernel: a thread is a lane, a lane
-// takes one device through its time steps (Poisson's start, the steady state at 0 V, every step) and
+// takes one device through its time steps (Poisson's start, a steady state, every step) and
 // then the next one from the queue. Each pass of the outer loop is one Newton step of every lane,
-// whatever time step it is at. The equations are `jaxdd.transient`'s: implicit Euler, the traps'
+// whatever time step it is at. Steps at t = 0 are steady states: a J-V curve is several. The equations are `jaxdd.transient`'s: implicit Euler, the traps'
 // occupations solved exactly over a step from the densities at its end, the internal voltage an
 // unknown at the open circuit and with a series resistance. State, fluxes and elimination are
 // curve.cu's. What time adds, in FP32:
@@ -28,7 +28,8 @@
 // whose matrix is that of the solution to about 1e-5. The lanes of a warp take such a pass together (`tan`), the others wait. Which fields
 // a parameter moves is known when compiling (P_*, a bit per parameter); the rest costs nothing.
 //
-// Compiled with NP, NSEG, NLEV (trap levels), REAL, POISSON_TOL, STOP, SPREAD, PACK; NPAR and, with
+// Compiled with NP, NSEG, NLEV (trap levels), REAL, POISSON_TOL, STOP, SPREAD, PACK, STEADY (1: no
+// step has a time); NPAR and, with
 // it, P_BAND .. P_VOL, NEAR (the step size below which the next pass takes the tangents) and WAIT
 // (that pass comes once 1 in WAIT of a warp's lanes is ready).
 struct Seg {           // a run of points with one material; point i's own values and its right edge's
@@ -60,7 +61,9 @@ struct Lane {
   double Vint, Vref, Th[4];           // the internal voltage, the last open circuit's external one; times
   real E[2];                          // the internal voltage's last changes
   real s1, s2, was, tan;              // the last two steps' sizes; the last time step's 1/dt; 1: tangents next
-  int dev, stage, k, it, fresh, nh;   // stage 0 Poisson and 1 the steady state at 0 V, the traps neutral, 2 and 3 charged, 4 the steps
+  // stage 0 Poisson and 1 the steady state at 0 V or, in light, the open circuit, the traps
+  // neutral; 2 and 3 the same with their charge; 4 the steps
+  int dev, stage, k, it, fresh, nh;
 };
 struct Point {         // a warp's data at one point
   double v[W], f[W], g[W];
@@ -158,17 +161,20 @@ extern "C" __global__ void transients(Args A) {
     ++done_steps;
 
     const Seg* const sg = A.seg + (size_t)L.dev * NSEG;
-    const Step at = A.step[D.first + L.k];
-    const bool fresh = L.fresh, poisson = L.stage == 0 || L.stage == 2, moving = L.stage == 4 && at.t > 0;
-    const real dt = moving ? (real)(at.t - L.Th[0]) : real(0), dti = moving ? 1 / dt : real(0);
+    Step at = A.step[D.first + L.k];
+    const bool lit_oc = at.G > 0 && at.flags & OC;             // step 0 is what stage 3 would solve
+    if (L.stage < 4 && at.G > 0) at.flags = OC;                // the start in light: at the open circuit
+    const bool fresh = L.fresh, poisson = L.stage == 0 || L.stage == 2, moving = !STEADY && L.stage == 4 && at.t > 0;
+    const real dt = moving ? (real)(at.t - (L.was > 0 ? L.Th[0] : 0.0)) : real(0), dti = moving ? 1 / dt : real(0);
     real co[2] = {0, 0};
     if (fresh) {                                               // Lagrange's weights, on the changes
-      if (moving && !(at.flags & JUMP)) {
+      if (L.stage == 4 && !(at.flags & JUMP)) {                // in time, between steady states in the voltage
+        const double here = moving ? at.t : at.V;
         double l[3] = {0, 0, 0};
         const int nh = L.nh < 2 ? L.nh : 2;
         for (int a = 1; a <= nh; ++a) {
           l[a] = 1;
-          for (int c = 0; c <= nh; ++c) if (c != a) l[a] *= (at.t - L.Th[c]) / (L.Th[a] - L.Th[c]);
+          for (int c = 0; c <= nh; ++c) if (c != a) l[a] *= (here - L.Th[c]) / (L.Th[a] - L.Th[c]);
         }
         co[1] = -l[2]; co[0] = co[1] - l[1];
       }
@@ -452,7 +458,7 @@ extern "C" __global__ void transients(Args A) {
 
     // ---- the internal voltage's step, from the current over the last interval
     real step = 0, j3 = 0;
-    if (L.stage == 4 || (L.stage == 1 && at.G > 0)) {
+    if (L.stage == 4 || (!poisson && at.G > 0)) {
       // x(NP+1) = wr (1, -1, 1) step: neither ln n nor ln p moves there
       const real h0 = wr * (M[0] - M[1] + M[2]), h1 = wr * (M[3] - M[4] + M[5]), h2 = wr * (M[6] - M[7] + M[8]);
       const real fix = CURRENT(3, -s[0], -s[1], -s[2], 1 + s[1] + s[0], 1 + s[2] - s[0]) + Jm[3][6];
@@ -558,7 +564,7 @@ extern "C" __global__ void transients(Args A) {
     if (!ok && L.it < A.maxit && !tangents) continue;
     const int it = L.it;
     L.it = 0; L.s1 = L.s2 = real(1e30);
-    if (L.stage < 4) { L.stage += L.stage == 2 && at.G > 0 ? 2 : 1; L.fresh = L.stage == 4; continue; }
+    if (L.stage < 4) { L.stage += L.stage == 2 && lit_oc ? 2 : 1; L.fresh = L.stage == 4; continue; }
     const real j = j3 + (mean - Jm[3][7]), base = j3 - Jm[3][7];
     const real spread = fmax(fmax(fabs(js[0] - base), fabs(js[1] - base)), fabs(js[2] - base));
     const double Jx = (double)(D.jn * j) + D.Gsh * L.Vint, Vx = L.Vint + D.R * Jx;
@@ -566,9 +572,10 @@ extern "C" __global__ void transients(Args A) {
     if (!ok || !(spread < real(SPREAD) * (D.jscale + fabs(j)))) { L.dev = -1; continue; }  // the rest stays at 0: FP64
     A.its[D.first + L.k] = it;
     if (at.flags & OC) L.Vref = Vx;
+    if (moving && !(L.was > 0)) L.Th[0] = 0;                   // the steady state is time 0
     for (int o = 3; o > 0; --o) L.Th[o] = L.Th[o - 1];
-    L.Th[0] = at.t;
-    L.nh = !moving ? 0 : at.flags & JUMP ? 1 : (L.nh < 3 ? L.nh + 1 : 3);
+    L.Th[0] = moving ? at.t : at.V;
+    L.nh = L.k == 0 ? 0 : at.flags & JUMP ? 1 : (L.nh < 3 ? L.nh + 1 : 3);
     L.was = dti;
     L.fresh = 1;
     if (++L.k == D.count) L.dev = -1;

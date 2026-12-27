@@ -6,9 +6,10 @@
 Two of the committed ZimT inputs, their devices drawn as `validation/transient_bench.py` draws
 them: the photovoltage after a pulse at the open circuit (`zimt_tpv_light`) and a light pulse on a
 device whose traps are several charged levels (`zimt_trapfiles_photo_light`, without its interface
-traps, which the kernel does not have). The reference takes
-the current from the fluxes (`currDiffInt = 1`), as the kernel does; the integral form's differs by
-the grid's error.
+traps, which the kernel does not have). The third case (`steady`) is the J-V curves of the latter's
+devices in light, with a series resistance, at external voltages: steps at t = 0. The reference
+takes the current from the fluxes (`currDiffInt = 1`), as the kernel does; the integral form's
+differs by the grid's error.
 """
 
 import argparse
@@ -28,9 +29,17 @@ from kernel import Gpu
 from transient import compact, program, solve, take
 from transient_bench import variant_setups  # validation's
 
-from jaxdd import build_device, device_parameters, device_tree, prepare, read_tvg, solve_transient
+from jaxdd import (
+    TVG,
+    build_device,
+    device_parameters,
+    device_tree,
+    prepare,
+    read_tvg,
+    solve_transient,
+)
 
-CASES = ("zimt_tpv_light", "zimt_trapfiles_photo_light")
+CASES = ("zimt_tpv_light", "zimt_trapfiles_photo_light", "steady")
 
 # What the derivatives are in: a parameter, its layer (None: all of them, or none), and the unit of
 # its step, relative to the parameter (0) or absolute (eV, ohm m^2)
@@ -111,6 +120,15 @@ def derivatives(setups, tvg, gpu, a) -> None:
               f"{np.median(off):.1e} at the median; at most, by parameter: {worst}")  # fmt: skip
 
 
+def curve(setups) -> TVG:
+    """The steps of a J-V curve, -0.2 to 1.2 V in 29 external voltages; gives the setups a series
+    resistance."""
+    for s in setups:
+        s.raw["R_series"] = "2e-4"
+    V, zero = np.linspace(-0.2, 1.2, 29), np.zeros(29)
+    return TVG(t=zero, Vext=V, oc=zero > 0, G_frac=zero + 1, track=zero, dti=zero)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("transients", type=int, nargs="?", default=16384)
@@ -121,18 +139,18 @@ def main() -> None:
     a = p.parse_args()
     gpu = Gpu()
     for case in CASES:
-        setups = variant_setups(case, a.distinct)
+        steady = case == "steady"
+        setups = variant_setups(CASES[1] if steady else case, a.distinct)
         for layer in (y for s in setups for y in s.layers):
             layer.raw.update(N_t_int="0", intTrapFile="none")
+        tvg = curve(setups) if steady else read_tvg(setups[0])
+        tvg = dataclasses.replace(tvg, track=np.zeros(len(tvg.t), int))
         if a.derivatives:
             print(f"{case}:")
-            tvg = read_tvg(setups[0])
-            derivatives(setups, dataclasses.replace(tvg, track=np.zeros(len(tvg.t), int)), gpu, a)
+            derivatives(setups, tvg, gpu, a)
             continue
         batch = prepare([build_device(s) for s in setups])
         batch["curr_diff"] = np.ones(a.distinct)
-        tvg = read_tvg(setups[0])
-        tvg = dataclasses.replace(tvg, track=np.zeros(len(tvg.t), int))
         rows = [np.broadcast_to(v, (a.distinct, len(tvg.t))) for v in (
             tvg.t, tvg.Vext, tvg.oc, tvg.G_frac, np.zeros(len(tvg.t), bool))]  # fmt: skip
         c, steps = compact(batch), program(*rows)

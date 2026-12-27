@@ -167,19 +167,26 @@ def take(c: dict, idx) -> dict:
 
 
 def program(t, V, oc, G, relative) -> np.ndarray:
-    """The steps (devices x steps) for the kernel. A step is a jump where the light, the circuit or
-    the voltage's slope is not the step's before: nothing is extrapolated into it."""
+    """The steps (devices x steps) for the kernel: those at t = 0 are steady states, as many as one
+    wants (a J-V curve), then come the times. A step is a jump where the light, the circuit or the
+    voltage's slope in time is not the step's before: nothing is extrapolated into it."""
     s = np.zeros(t.shape, STEP)
     s["t"], s["V"], s["G"] = t, np.where(oc, 0.0, V), G
-    if np.any(t[:, 0] != 0) or np.any(np.diff(t, axis=1) <= 0):
+    dt, steady = np.diff(t, axis=1), t[:, 1:] == 0
+    if np.any(t[:, 0] != 0) or np.any((dt <= 0) & ~steady):
         raise ValueError("not in the prototype: steps that do not start at 0 and rise")
     jump = np.zeros(t.shape, bool)
-    jump[:, 1] = True
+    jump[:, 1:] = t[:, :-1] == 0  # the first time after the steady state
+    slope = np.diff(s["V"], axis=1) / np.where(steady, 1, dt)
+    size = np.abs(np.where(steady, 0, slope)).max(1, keepdims=True)
+    jump[:, 2:] |= np.abs(np.diff(slope, axis=1)) > 1e-6 * size
+    # between steady states in the voltage: not where it is unknown or one of the last three
+    known = np.ones(t.shape, bool)
+    for back in (1, 2, 3):
+        known[:, back:] &= s["V"][:, back:] != s["V"][:, :-back]
+    jump[:, 1:] = np.where(steady, oc[:, 1:] | ~known[:, 1:], jump[:, 1:])
     for v in (oc, G, relative):
         jump[:, 1:] |= v[:, 1:] != v[:, :-1]
-    slope = np.diff(s["V"], axis=1) / np.diff(t, axis=1)
-    size = np.abs(slope).max(1, keepdims=True)
-    jump[:, 2:] |= np.abs(np.diff(slope, axis=1)) > 1e-6 * size
     s["flags"] = OC * oc + RELATIVE * relative + JUMP * jump
     return s
 
@@ -225,19 +232,21 @@ def _moves(c: dict) -> dict:
 
 def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=128, real="float",
              pack=False, stop="((size) < 1e-4)", spread=1e-4, poisson_tol="1e-2",
-             regs=0, near=3e-3, wait=1):  # fmt: skip
+             regs=0, near=3e-4, wait=1):  # fmt: skip
     """`solve` in one precision: a step not converged, and each one after it, has 0 Newton steps.
     With the derivatives (`compact`'s `tangents`): below the step size `near` the next Newton step
     takes them along, for a warp's lanes together: when 1 in `wait` of them is ready."""
     (n, count), P, NLEV = steps.shape, c["h"].shape[1], c["lev"].shape[2]
     pack, moves = pack and real == "float", _moves(c)
     m = moves["NPAR"]
-    # The registers do not hold the tangents: what spills of 128 threads is what the L1 cache holds
-    lanes, iters = lanes or (128 if m else 256), iters or (4 if m else 8)
+    # The registers do not hold the tangents: what spills of 128 threads (192 without the traps'
+    # memory) is what the L1 cache holds
+    steady = not steps["t"].any()
+    lanes, iters = lanes or ((192 if steady else 128) if m else 256), iters or (4 if m else 8)
     cubin = compile_cubin([
         f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DNSEG={c['seg'].shape[1]}",
         f"-DNLEV={NLEV}", f"-DREAL={real}", f"-DPOISSON_TOL={poisson_tol}", f"-DPACK={int(pack)}",
-        f"-DSPREAD={spread}", f"-DNEAR={near}", f"-DWAIT={wait}",
+        f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}", f"-DNEAR={near}", f"-DWAIT={wait}",
         *(f"-D{k}={v}" for k, v in moves.items()), *([f"-maxrregcount={regs}"] if regs else []),
         f"-DSTOP(size,s1,s2,it)=({stop} || {_ROUND_OFF})"], "transient.cu")  # fmt: skip
     mod, fn = C.c_void_p(), C.c_void_p()

@@ -1,7 +1,8 @@
 # J-V curves and transients in one CUDA kernel (prototype)
 
 `curve.cu` solves whole J-V curves on an NVIDIA GPU, outside JAX: Poisson's start, the pre-bias,
-every voltage. `transient.cu` takes devices without mobile ions through the steps of a transient.
+every voltage. `transient.cu` takes devices without mobile ions through the steps of a transient,
+or along a J-V curve with charged traps and a series resistance.
 They answer one question: how many devices per second a card can do. jaxdd does not use them, and
 the JAX solver is their reference.
 
@@ -10,7 +11,7 @@ python cuda/bench.py                  # 98304 curves of 2048 devices, and the co
 python cuda/bench.py 49152 1024 --hard   # the devices of validation/hard.py
 python cuda/bench.py 4096 --double    # FP64 throughout, for comparison
 python cuda/bench.py 393216 --lanes 384 --regs 168 --iters 32   # the settings for an A100
-python cuda/bench_transients.py       # 16384 transients each of two ZimT inputs
+python cuda/bench_transients.py       # two ZimT transients and a J-V curve, 16384 each
 python cuda/bench_transients.py 8192 16 --derivatives   # with the derivatives in 16 parameters
 ```
 
@@ -72,17 +73,18 @@ The current is the same everywhere in a device. The kernel compares it at three 
 device where it differs by more than 1e-5 of its scale, or that takes more than 8 steps at a
 voltage, is solved again in FP64. This does not catch every error (the 9 devices above).
 
-## Transients
+## Transients, and J-V curves with charged traps
 
 `transient.py` solves `jaxdd.solve_transient`'s steps for devices without mobile ions: at a given
 voltage, with a series resistance and a shunt, and at the open circuit; any number of trap levels
 in the bulk, neutral or charged, whose occupation follows in time. 400 points, on the RTX 4070 Ti
 SUPER:
 
-| Input, 256 variants | Steps | Kernel, transients/s | JAX solver, batch 256 | Error at most |
+| Input, 256 variants | Steps | Kernel, devices/s | JAX solver, batch 256 | Error at most |
 |---|---|---|---|---|
 | `zimt_tpv_light`, a photovoltage | 151 | 19 400 | 159 | 6e-7 V |
 | `zimt_trapfiles_photo_light`, 3 charged levels, a photocurrent | 241 | 11 500 | 77 | 3e-5 of 250 A/m² |
+| the same devices' J-V curve, series resistance | 29 | 53 000 | 329 | 4e-5 of 470 A/m² |
 
 The second input is without its interface traps. The error is against jaxdd with the current taken
 from the fluxes (`currDiffInt = 1`), which is what the kernel does. The integral form differs from
@@ -95,6 +97,10 @@ that by the grid's error. All devices converge in FP32.
 - A trap's occupation is kept as the smaller of the full and the empty share, and a short step adds
   its change to it.
 - The start of a step is extrapolated in time from the last three, unless light or voltage jump.
+- Steps at t = 0 are steady states, as many as wanted: a J-V curve at external voltages, its starts
+  extrapolated in the voltage. In light the first one starts from the open circuit; from the
+  steady state with neutral traps at the voltage itself, 1 in 200 curves with dense charged traps
+  fails.
 - A device is solved again in FP64 where a step does not converge or the current differs by more
   than 1e-4 of its scale along the device.
 
@@ -105,14 +111,16 @@ of what makes the batch) and `solve` then gives `dV` and `dJ`, the derivatives o
 voltage and current. In the 16 parameters of `bench_transients.py` (rates, mobilities, permittivity,
 bands, traps, work functions, thickness, light, series resistance):
 
-| Input | Kernel, transients/s | Error of a curve over its largest value: median | at most |
+| Input | Kernel, devices/s | Error of a curve over its largest value: median | at most |
 |---|---|---|---|
-| `zimt_tpv_light` | 3000 | 2e-5 | 1e-2 (the thickness) |
-| `zimt_trapfiles_photo_light` | 1500 | 6e-6 | 6e-2 (`N_c`, 6e-3 of 250 A/m²) |
+| `zimt_tpv_light` | 2500 | 4e-6 | 2e-2 (the thickness) |
+| `zimt_trapfiles_photo_light` | 1300 | 6e-6 | 6e-2 (`N_c`, 6e-3 of 250 A/m²) |
+| its J-V curve | 13 000 | 7e-6 | 8e-4 (the traps' depth) |
 
-In FP64 throughout no error is above 2e-3. The JAX solver with `jax.jvp` makes 10 and 5 transients/s
-at the reference's batch of 16, and gains by larger ones: with 9 trap levels and 13 parameters it
-levels off at 46/s, where the kernel makes 3600/s.
+In FP64 throughout no error of the two transients is above 2e-3. The JAX solver with `jax.jvp` makes
+10, 5 and 30 devices/s at the reference's batch of 16, and gains by larger ones. With 9 trap levels,
+200 points and 13 parameters it levels off at 46/s for a photovoltage of 137 steps, where the kernel
+makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 
 - The Newton matrix is the residual's derivative in the state. The derivative in a parameter is the
   solution for one more right-hand side, which goes along in the two sweeps of a step's last
@@ -122,13 +130,16 @@ levels off at 46/s, where the kernel makes 3600/s.
   neighbouring points are kept beside them. Without the first the error is 1e-2 at the median,
   without the second up to 0.2 of the signal in weak light.
 - The threads of a warp wait for each other before such a step. It costs about eight others, and
-  128 threads per multiprocessor are the fastest: more spill beyond the L1 cache.
+  128 threads per multiprocessor (192 for J-V curves) are the fastest: more spill beyond the L1
+  cache.
+- `compact` differentiates in NumPy: with 13 parameters it takes 2 ms per device, many times the
+  kernel's time. The rates here are without it.
 - Not possible are derivatives that move the grid's relative intervals (one layer's thickness of
   several), the temperature, the light of single steps or their voltages.
 
 ## What it does not do
 
-Refused with an error by `curve.cu`: other statistics than Boltzmann's, interface traps, charged
+Refused with an error by `curve.cu`, which is the kernel for J-V curves with mobile ions: other statistics than Boltzmann's, interface traps, charged
 traps and trap levels, finite surface recombination, free surfaces, field-dependent mobility and
 generation, Auger, ions bounded by their sites, several ion regions, ions up to a contact, anions
 and cations that differ. It has no external voltage with a series resistance either (`external_voltages` gives

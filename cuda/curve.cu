@@ -12,13 +12,16 @@
 //   interval's, which P holds only as a difference from 1, lost in FP32 at high injection.
 //   With A, C the off-diagonal blocks and R = A + B + C the row sums, known without
 //   cancellation: N = R - A M, m = N - C, M' = m^-1 N.
+// - Each interval's fluxes are formed once and taken by both of its points' rows. Rounded for each
+//   row anew, what leaves one point and what reaches the next differ by 1e-7 of the flux, with
+//   one sign over hundreds of intervals.
 //
 // Devices whose ions freeze after the pre-bias take two kernels: K = 2 solves their start and leaves
 // it in `keep`, K = 0 goes on from there, without the ions' border.
 //
 // Compiled at run time by NVRTC (kernel.py) with NP, K (0: no mobile ions, 2: one normalisation
 // per species), NSEG, NV, REAL, POISSON_TOL, STOP, ORDER (of the extrapolation in the voltage),
-// FROZEN (K = 0: some device has frozen ions), PACK (the elimination kept at 21 bits a number: 12 of mantissa, enough for a Newton matrix).
+// FROZEN (K = 0: some device has frozen ions), SPREAD (the most the current may differ along the device, of its scale), PACK (the elimination kept at 21 bits a number: 12 of mantissa, enough for a Newton matrix).
 typedef unsigned int u32;
 typedef unsigned char u8;
 typedef REAL real;
@@ -41,6 +44,7 @@ struct Dev {
   float jn;            // the unit of the current, signed
   float hl;            // L (the ions' trapezoid)
   float floor;         // n_floor over N0
+  float jscale, pad;   // the current's scale (batch's J_scale) in its unit
   int keep, below;     // the place in `keep` of a device whose ions freeze, else -1; voltages below `first`
 };
 struct Lane {
@@ -77,6 +81,12 @@ INL real expd(double t) {               // exp of an FP64 argument to the last d
   t = fmin(fmax(t, -83.0), 80.0);
   const real k = rint((real)t * real(1.4426950408889634));
   return exp((real)(t - (double)k * 0.6931471805599453)) * exp2(k);
+}
+// e^s - e^t from both exponentials: near each other by expm1 of the FP64 difference, where the
+// difference of the two would be their round-off (dense ions, high injection)
+INL real expdiff(real es, real et, double s, double t) {
+  const real d = (real)(s - t);
+  return fabs(d) < 1 ? et * expm1(d) : es - et;
 }
 // B(x) = x/(e^x - 1), B(-x) = B(x) + x, and both derivatives in the argument
 INL void bern(real x, real& B, real& Bm, real& dB, real& dBm) {
@@ -141,7 +151,7 @@ struct Args {
   Point* pts; Start* st; Lane* lanes;
   const Dev* dev; const Seg* seg; const float *h, *G;
   const double* volt; double* keep; float* J; u8* its; u32* queue; u32* steps;
-  int ndev, iters, maxit;
+  int ndev, iters, maxit, scanit;
 };
 
 // The state at point I_ at the start of the pass: as stored; the start's (`turn`); or, at a new
@@ -253,9 +263,11 @@ extern "C" __global__ void curves(Args A) {
     const real iw = ions ? (real)(D.hl / D.tot) : real(0);
 #endif
     Side Ln, Lp;
-    real hm = 0, epsm = 0, dvm = 0, hi = pt[0].h[w];
-    real Jm[8];
-    const int mid = NP / 2;
+    real hm = 0, epsm = 0, dvm = 0, hi = pt[0].h[w], Dl = 0, Fnl = 0, Fpl = 0;  // the left interval's
+    // The current, over three intervals: equal where the steps solve the linear system, and the
+    // spread of the three is what FP32 left of that
+    real Jm[3][6];
+    const int at_j[3] = {NP * 3 / 8, NP / 2, NP * 5 / 8};
     for (int i = 0; i <= NP; ++i) {
       const bool last = i == S.end;
       double on1 = S.on, op1 = S.op;
@@ -270,33 +282,41 @@ extern "C" __global__ void curves(Args A) {
       Side n0, n1, p0, p1;
       edge(dv + (real)(on1 - S.on), (real)(f1 - f0), S.mun * ih, n0, n1);
       edge(-dv - (real)(op1 - S.op), (real)(g1 - g0), S.mup * ih, p0, p1);
+      const double tn = f0 + v0 + S.on, tp = g0 - v0 - S.op;
+      const real n = expd(tn), p = expd(tp), fu = S.eps * ih, Dr = fu * dv, Fn = n * n0.F, Fp = p * p0.F;
       if (i > 0) {
-        const real n = expd(f0 + v0 + S.on), p = expd(g0 - v0 - S.op);
-        const real H = hi + hm, iH = 1 / H, vol = D.vol * H;
-        const real fu = S.eps * ih * iH, fl = (S.eps * iH - real(0.5) * (S.eps - epsm) / hm) / hm;
+        // Poisson's row times h(i-1) + h(i); SIMsalabim's coefficient where the permittivity jumps
+        const real H = hi + hm, vol = D.vol * H, ihm = 1 / hm;
+        const real jump = S.eps == epsm ? real(0) : (S.eps - epsm) * (1 - real(0.5) * H * ihm) * ihm;
+        const real fl = epsm * ihm + jump;
         // recombination, and its derivatives in ln n, ln p
         const real np = n * p, den = S.Cn * (n + S.nt0) + S.Cp * (p + S.pt0);
         const real sr = S.S > 0 ? S.S / den : real(0), srh = sr * (np - (real)S.nt0 * S.pt0);
         const real net = pt[i].G[w] - S.kd * (np - S.ni2) - srh;
         const real iden = S.S > 0 ? srh / den : real(0), both = (S.kd + sr) * np;
         const real dRn = both - iden * S.Cn * n, dRp = both - iden * S.Cp * p;
-        real an = 0, ca = 0, fixed = S.dop;
+        real an = 0, ca = 0, charge = S.dop;
 #if FROZEN
-        fixed += pt[i].q[w];
+        charge += pt[i].q[w];
 #endif
 #if K
-        if (ions && S.mask > 0) { an = expd(L.la + v0); ca = expd(L.lc - v0); }
+        if (ions && S.mask > 0) {
+          an = expd(L.la + v0); ca = expd(L.lc - v0);
+          charge += expdiff(an, ca, L.la + v0, L.lc - v0);
+        }
 #endif
         // the rows (Poisson, electrons, holes) in the steps of (v, f, g): the off-diagonal
         // blocks a, c, the rows' sums N, and the right-hand sides y
-        const real sP = 1 / (fl + fu + n + p + an + ca);
+        const real sP = 1 / (fl + fu + (n + p + an + ca) * H), sH = H * sP;
         const real a00 = fl * sP, c00 = fu * sP;
-        real N00 = -(n + p + an + ca) * sP, N01 = -n * sP, N02 = p * sP;
-        real y0 = -(fu * dv - fl * dvm - (n - p + fixed + an - ca)) * sP;
+        real N00 = -(n + p + an + ca) * sH, N01 = -n * sH, N02 = p * sH;
+        real y0 = -((Dr - Dl - jump * dvm) - (expdiff(n, p, tn, tp) + charge) * H) * sP;
         real a10 = 0, a11 = 0, a20 = 0, a22 = 0, c10 = 0, c11 = 0, c20 = 0, c22 = 0, y1 = 0, y2 = 0;
         real N10 = 0, N11 = -1, N12 = 0, N20 = 0, N21 = 0, N22 = -1;
         if (!poisson) {                                        // else the quasi-Fermi levels are held
-          const real in = vol / n, ip = vol / p, dF = n0.F - Ln.F, dG = p0.F - Lp.F;
+          const real in = vol / n, ip = vol / p, 
+                     dF = n > real(1e-20) ? (Fn - Fnl) / n : n0.F - Ln.F,
+                     dG = p > real(1e-20) ? (Fp - Fpl) / p : p0.F - Lp.F;
           real t = 1 / (n0.c + Ln.c + dRn * in + fabs(dF));
           a10 = Ln.e * t; a11 = Ln.c * t; c10 = n0.e * t; c11 = n0.c * t;
           N10 = (dF - (dRn - dRp) * in) * t; N11 = (dF - dRn * in) * t; N12 = -dRp * in * t;
@@ -335,7 +355,7 @@ extern "C" __global__ void curves(Args A) {
 #if K
         for (int k = 0; k < 2; ++k) {
           real* const q = u + 3 * k;
-          const real t0 = (k ? ca : -an) * sP - a00 * q[0], t1 = -a10 * q[0] - a11 * q[1], t2 = -a20 * q[0] - a22 * q[2];
+          const real t0 = (k ? ca : -an) * sH - a00 * q[0], t1 = -a10 * q[0] - a11 * q[1], t2 = -a20 * q[0] - a22 * q[2];
           SOLVE(q[0], q[1], q[2], t0, t1, t2)
         }
         S00 -= b[0] * u[0] + b[1] * u[1] + b[2] * u[2]; S01 -= b[0] * u[3] + b[1] * u[4] + b[2] * u[5];
@@ -351,11 +371,12 @@ extern "C" __global__ void curves(Args A) {
         KEEP(pt[i].m[1], M[3], M[4], M[5])
         KEEP(pt[i].m[2], M[6], M[7], M[8])
         KEEP(pt[i].m[3], s[0], s[1], s[2])
-        if (i == mid) {                                        // the current over the edge mid -> mid + 1
-          Jm[0] = n * n0.F; Jm[1] = n * n0.c; Jm[2] = n * n0.e;
-          Jm[4] = p * p0.F; Jm[5] = p * p0.c; Jm[6] = -p * p0.e;
+        for (int k = 0; k < 3; ++k) if (i == at_j[k]) {
+          Jm[k][0] = n * n0.F; Jm[k][1] = n * n0.c; Jm[k][2] = n * n0.e;
+          Jm[k][3] = p * p0.F; Jm[k][4] = p * p0.c; Jm[k][5] = -p * p0.e;
         }
       }
+      Dl = Dr; Fnl = Fn; Fpl = Fp;
       v0 = v1; f0 = f1; g0 = g1; Ln = n1; Lp = p1; hm = hi; dvm = dv; epsm = S.eps;
       if (i < NP) { hi = pt[i + 1].h[w]; if (last) S = sg[++si]; }
     }
@@ -390,14 +411,14 @@ extern "C" __global__ void curves(Args A) {
     }
 #endif
     // ---- back: the solution, the damped step, its size
-    real x0 = 0, x1 = 0, x2 = 0, size = 0, j = 0;
+    real x0 = 0, x1 = 0, x2 = 0, size = 0, js[3];
     const real lfl = log((real)D.floor);
     for (int i = NP; i >= 1; --i) {
       if (si > 0 && i <= sg[si - 1].end) S = sg[--si];
       DIFF(i)
-      if (i == mid)                                            // c (x(i+1) - x(i)) + F x(i) + e dv
-        j = Jm[4] * (1 + x2 - d2 - (x0 - d0)) + Jm[5] * d2 + Jm[6] * d0
-            - (Jm[0] * (1 + x1 - d1 + (x0 - d0)) + Jm[1] * d1 + Jm[2] * d0);
+      for (int k = 0; k < 3; ++k) if (i == at_j[k])            // F x(i) + c (x(i+1) - x(i)) + e dv
+        js[k] = Jm[k][3] * (1 + x2 - d2 - (x0 - d0)) + Jm[k][4] * d2 + Jm[k][5] * d0
+                - (Jm[k][0] * (1 + x1 - d1 + (x0 - d0)) + Jm[k][1] * d1 + Jm[k][2] * d0);
       x0 -= d0; x1 -= d1; x2 -= d2;
       LOAD(i, v, f, g, ev, ef, eg)
       const real sv = clamp(x0 * damp, 10);
@@ -422,12 +443,16 @@ extern "C" __global__ void curves(Args A) {
     // ---- converged? The next voltage, stage or device
     const bool ok = poisson ? size < POISSON_TOL : STOP(size, L.s1, L.s2, L.it);
     L.s2 = L.s1; L.s1 = size;
-    if (!ok && L.it < A.maxit) continue;
+    if (!ok && L.it < (L.stage == 2 ? A.scanit : A.maxit)) continue;
     const int it = L.it, up = NV - D.below;
     L.it = 0; L.s1 = L.s2 = real(1e30);
     if (L.stage == 0) { L.stage = 1; continue; }
     if (L.stage == 1) {                                        // the start's solution, kept for the turn
       L.failed = !ok;
+      if (L.failed && A.scanit < A.maxit) {
+        if (K && D.keep >= 0) A.keep[4 * (size_t)D.keep * (NP + 1)] = 1;
+        L.dev = -1; continue;
+      }
 #if K
       if (D.keep >= 0) {                                       // or for the other kernel, the ions frozen
         double* const kp = A.keep + 4 * (size_t)D.keep * (NP + 1);
@@ -437,7 +462,7 @@ extern "C" __global__ void curves(Args A) {
           if (i > sg[ti].end) ++ti;
           const double v = pt[i].v[w];
           kp[4 * i] = v; kp[4 * i + 1] = pt[i].f[w]; kp[4 * i + 2] = pt[i].g[w];
-          kp[4 * i + 3] = sg[ti].mask > 0 ? expd(L.la + v) - expd(L.lc - v) : 0;
+          kp[4 * i + 3] = sg[ti].mask > 0 ? exp(L.la + v) - exp(L.lc - v) : 0;
         }
         L.dev = -1; continue;
       }
@@ -449,8 +474,10 @@ extern "C" __global__ void curves(Args A) {
       L.sla = L.la; L.slc = L.lc; L.Ea[0] = L.Ec[0] = 0;
       L.nh = 0; L.Vh[0] = D.first; L.stage = 2; L.k = 0; L.fresh = up == 0 ? 2 : 1;
     } else {
+      const real j = js[1], spread = fmax(fabs(js[0] - j), fabs(js[2] - j));
+      const bool sound = spread < real(SPREAD) * (D.jscale + fabs(j));
       const size_t at = (size_t)L.dev * NV + (L.k < up ? D.below + L.k : NV - 1 - L.k);
-      A.J[at] = D.jn * j; A.its[at] = (ok && !L.failed) ? it : 0;
+      A.J[at] = D.jn * j; A.its[at] = (ok && sound && !L.failed) ? it : 0;
       if (ok) {
         if (fabs(L.V - L.Vh[0]) > 1e-9) {
           for (int o = 3; o > 0; --o) L.Vh[o] = L.Vh[o - 1];
@@ -465,6 +492,7 @@ extern "C" __global__ void curves(Args A) {
         }
         L.la -= L.Ea[0]; L.lc -= L.Ec[0]; L.nh = 0;
       }
+      if (A.scanit < A.maxit && !(ok && sound)) { L.dev = -1; continue; }  // solved again in FP64
       ++L.k; L.fresh = 1;
       if (L.k == up) { L.fresh = 2; L.nh = 0; L.Vh[0] = D.first; }
       if (L.k == NV) { L.dev = -1; continue; }

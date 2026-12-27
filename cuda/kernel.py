@@ -150,6 +150,7 @@ class Gpu:
         self("cuDeviceGet", C.byref(dev), ordinal)
         self("cuDevicePrimaryCtxRetain", C.byref(ctx), dev)
         self("cuCtxSetCurrent", ctx)
+        self.ctx, self.functions = ctx, {}
         name = C.create_string_buffer(99)
         self("cuDeviceGetName", name, 99, dev)
         self.name = name.value.decode()
@@ -166,6 +167,16 @@ class Gpu:
             text = C.c_char_p()
             self.cu.cuGetErrorString(e, C.byref(text))
             raise RuntimeError(f"{name}: {text.value.decode()}")
+
+    def function(self, name: str, options: tuple, file: str):
+        """The kernel `name` of `file`, compiled once with these options and kept on the card."""
+        self("cuCtxSetCurrent", self.ctx)  # a thread of its own may be asking
+        if (key := (name, options, file)) not in self.functions:
+            mod, fn = C.c_void_p(), C.c_void_p()
+            self("cuModuleLoadData", C.byref(mod), compile_cubin(list(options), file))
+            self("cuModuleGetFunction", C.byref(fn), mod, name.encode())
+            self.functions[key] = fn
+        return self.functions[key]
 
     def alloc(self, size):
         p = C.c_uint64()

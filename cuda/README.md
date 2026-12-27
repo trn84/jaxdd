@@ -133,7 +133,11 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
   128 threads per multiprocessor (192 for J-V curves) are the fastest: more spill beyond the L1
   cache.
 - `compact` differentiates in NumPy: with 13 parameters it takes 2 ms per device, many times the
-  kernel's time. The rates here are without it.
+  kernel's time. The rates here are without it. For many devices of one structure, `layout` finds
+  once what they share, `in_jax` gives the kernel's numbers of a batch inside a compiled and
+  differentiated JAX function, and `from_jax` packs them: a few percent of the kernel's time.
+- `solve(..., count=...)` takes devices with different numbers of steps in one call. The longest
+  should come first: they would otherwise run on alone at the end.
 - Not possible are derivatives that move the grid's relative intervals (one layer's thickness of
   several), the temperature, the light of single steps or their voltages.
 

@@ -1,14 +1,16 @@
-# J-V curves in one CUDA kernel (prototype)
+# J-V curves and transients in one CUDA kernel (prototype)
 
 `curve.cu` solves whole J-V curves on an NVIDIA GPU, outside JAX: Poisson's start, the pre-bias,
-every voltage. It answers one question: how many curves per second a card can do. jaxdd does not
-use it, and the JAX solver is its reference.
+every voltage. `transient.cu` takes devices without mobile ions through the steps of a transient.
+They answer one question: how many devices per second a card can do. jaxdd does not use them, and
+the JAX solver is their reference.
 
 ```bash
 python cuda/bench.py                  # 98304 curves of 2048 devices, and the comparison with JAX
 python cuda/bench.py 49152 1024 --hard   # the devices of validation/hard.py
 python cuda/bench.py 4096 --double    # FP64 throughout, for comparison
 python cuda/bench.py 393216 --lanes 384 --regs 168 --iters 32   # the settings for an A100
+python cuda/bench_transients.py       # 16384 transients each of two ZimT inputs
 ```
 
 It needs no compiler and no wheel: NVRTC, which `jax[cuda12]` installs, compiles the kernel at run
@@ -69,11 +71,38 @@ The current is the same everywhere in a device. The kernel compares it at three 
 device where it differs by more than 1e-5 of its scale, or that takes more than 8 steps at a
 voltage, is solved again in FP64. This does not catch every error (the 9 devices above).
 
+## Transients
+
+`transient.py` solves `jaxdd.solve_transient`'s steps for devices without mobile ions: at a given
+voltage, with a series resistance and a shunt, and at the open circuit; any number of trap levels
+in the bulk, neutral or charged, whose occupation follows in time. 400 points, on the RTX 4070 Ti
+SUPER:
+
+| Input, 256 variants | Steps | Kernel, transients/s | JAX solver, batch 256 | Error at most |
+|---|---|---|---|---|
+| `zimt_tpv_light`, a photovoltage | 151 | 19 400 | 159 | 6e-7 V |
+| `zimt_trapfiles_photo_light`, 3 charged levels, a photocurrent | 241 | 11 500 | 77 | 3e-5 of 250 A/m² |
+
+The second input is without its interface traps. The error is against jaxdd with the current taken
+from the fluxes (`currDiffInt = 1`), which is what the kernel does. The integral form differs from
+that by the grid's error. All devices converge in FP32.
+
+- The right contact carries the whole voltage. The current of the last interval gives the internal
+  voltage before the way back, so the open circuit needs no border and no second right-hand side.
+- Poisson's equation over a step, and the carriers' time terms, are those of the changes. With
+  differences of whole densities the displacement current at 1 ns would be off by 0.1 A/m².
+- A trap's occupation is kept as the smaller of the full and the empty share, and a short step adds
+  its change to it.
+- The start of a step is extrapolated in time from the last three, unless light or voltage jump.
+- A device is solved again in FP64 where a step does not converge or the current differs by more
+  than 1e-4 of its scale along the device.
+
 ## What it does not do
 
-Refused with an error: other statistics than Boltzmann's, interface traps, charged traps and trap
+Refused with an error by `curve.cu`: other statistics than Boltzmann's, interface traps, charged traps and trap
 levels, finite surface recombination, free surfaces, field-dependent mobility and generation,
 Auger, ions bounded by their sites, several ion regions, ions up to a contact, anions and cations
-that differ. Not there at all: transients, derivatives, several GPUs, the fallback stages of the
-start, and the external voltage with a series resistance (`external_voltages` gives it from the
-currents).
+that differ. It has no external voltage with a series resistance either (`external_voltages` gives
+it from the currents). `transient.cu` has the trap levels and the resistance, but no mobile ions at
+all, and refuses the rest of the list. Neither has derivatives, several GPUs or the start's
+fallback stages.

@@ -120,11 +120,11 @@ def _nvrtc():
     return C.CDLL(os.environ.get("NVRTC", "libnvrtc.so"))
 
 
-def compile_cubin(options: list[str]) -> bytes:
+def compile_cubin(options: list[str], file: str = "curve.cu") -> bytes:
     rtc = _nvrtc()
     prog, size = C.c_void_p(), C.c_size_t()
-    source = (HERE / "curve.cu").read_text()
-    rtc.nvrtcCreateProgram(C.byref(prog), source.encode(), b"curve.cu", 0, None, None)
+    source = (HERE / "common.cu").read_text() + (HERE / file).read_text()
+    rtc.nvrtcCreateProgram(C.byref(prog), source.encode(), file.encode(), 0, None, None)
     opts = (C.c_char_p * len(options))(*(o.encode() for o in options))
     err = rtc.nvrtcCompileProgram(prog, len(options), opts)
     rtc.nvrtcGetProgramLogSize(prog, C.byref(size))
@@ -193,6 +193,28 @@ class Args(C.Structure):
         (k, C.c_int) for k in ("ndev", "iters", "maxit", "scanit")]  # fmt: skip
 
 
+def drain(gpu: Gpu, fn, args, steps, lanes: int, block: int, iters: int, most: int) -> dict:
+    """The kernel `fn` launched until no lane has a device: `iters` Newton steps per lane and
+    launch (short launches, as the card may also draw a desktop). `steps`: its two counters on the
+    card, the Newton steps done and the lanes still at work; `most`: Newton steps per lane at
+    most."""
+    params = (C.c_void_p * 1)(C.cast(C.pointer(args), C.c_void_p))
+    total, launches, longest, start = 0, 0, 0.0, time.perf_counter()
+    while True:
+        t = time.perf_counter()
+        gpu.write(steps, np.zeros(2, "u4"))
+        gpu("cuLaunchKernel", fn, lanes // block, 1, 1, block, 1, 1, 0, None, params, None)
+        done, alive = gpu.get(steps, 2, "u4")
+        longest = max(longest, time.perf_counter() - t)
+        total, launches = total + int(done), launches + 1
+        if not alive:
+            break
+        if launches * iters > most:
+            raise RuntimeError("the kernel does not finish")
+    return {"seconds": time.perf_counter() - start, "steps": total, "longest": longest,
+            "busy": total / (launches * iters * lanes), "lanes": lanes}  # fmt: skip
+
+
 #: When a voltage is converged. `quadratic`: the step after this one, size^3/s1^2 where Newton
 #: converges quadratically, would be below 1e-7. `one`: this step, from the extrapolated start, is
 #: small enough that its square is. Either: a small step that no longer falls (FP32's round-off).
@@ -242,38 +264,12 @@ class Kernel:
             own["steps"] = gpu.put(np.zeros(2, "u4"))
             args = Args(**{a: p.value for a, p in {**held, **own}.items()}, ndev=n, iters=iters,
                         maxit=maxit, scanit=scanit)  # fmt: skip
-            params = (C.c_void_p * 1)(C.cast(C.pointer(args), C.c_void_p))
-            total, launches, longest, start = 0, 0, 0.0, time.perf_counter()
-            while True:
-                t = time.perf_counter()
-                gpu.write(own["steps"], np.zeros(2, "u4"))
-                gpu(
-                    "cuLaunchKernel",
-                    self.fn,
-                    lanes // block,
-                    1,
-                    1,
-                    block,
-                    1,
-                    1,
-                    0,
-                    None,
-                    params,
-                    None,
-                )
-                steps, alive = gpu.get(own["steps"], 2, "u4")
-                longest = max(longest, time.perf_counter() - t)
-                total, launches = total + int(steps), launches + 1
-                if not alive:
-                    break
-                if launches * iters > 100 * maxit * (n // lanes + 2):
-                    raise RuntimeError("the kernel does not finish")
-            seconds = time.perf_counter() - start
+            info = drain(gpu, self.fn, args, own["steps"], lanes, block, iters,
+                         100 * maxit * (n // lanes + 2))  # fmt: skip
         finally:
             for p in own.values():
                 gpu("cuMemFree", p)
-        return {"seconds": seconds, "steps": total, "busy": total / (launches * iters * lanes),
-                "longest": longest, "bytes": size * (self.point + 768), "lanes": lanes}  # fmt: skip
+        return {**info, "bytes": size * (self.point + 768)}
 
 
 def solve(c: dict, gpu: Gpu, again=True, **options):

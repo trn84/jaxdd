@@ -7,6 +7,18 @@ the API, and says so here.
 
 ## [Unreleased]
 
+### Added
+
+- **A CUDA kernel for J-V curves, transients and impedances** (`cuda/`, a prototype beside the
+  package, for NVIDIA GPUs): one device per thread, so that no device waits for the slowest of its
+  batch, with the state in FP64 and the matrix in FP32, and with derivatives in named parameters of
+  the device. In the README's benchmark it solves 41 165 J-V curves/s on an RTX 4070 Ti SUPER and
+  77 900 on an A100. The current is off from the JAX solver's by some 1e-8 of its scale in the
+  median, by up to a few 1e-4 in single hard devices. It is compiled at run time, without a
+  compiler on the machine. jaxdd itself does not use it: the JAX solver stays the default and the
+  reference (docs/hardware.md, "The CUDA kernel, and when the JAX solver is the better choice").
+  The test suite does not cover it yet.
+
 ### Fixed
 
 - **One free end beside a contact** (`W_L` or `W_R` = `free`, not both): the velocities were taken

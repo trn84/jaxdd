@@ -8,7 +8,7 @@
 // scale for the region's number. In FP32 what is linear in a small `lap` is so to its last digits:
 // imaginary parts are formed from products that each have one such factor, not as differences.
 //
-// Compiled with NP, NSEG, NLEV, ION_A, ION_C, NREG, NIF, NILEV, SURF, FIELD, NTAB and REAL as transient.cu.
+// Compiled with NP, NSEG, NLEV, ION_A, ION_C, NREG, NIF, NILEV, SURF, FIELD, NTAB, STAT and REAL as transient.cu.
 template <class T> struct Complex {
   T re, im;
   INL Complex() {}
@@ -100,6 +100,11 @@ extern "C" __global__ void admittance(Args A) {
   }
   SPECIES { hq0[s_] = 0; for (int c = 0; c < NU; ++c) qa[s_][c] = 0; }
 #endif
+#if STAT
+  Band an0 = band(f0 + v0 + S.on - S.lnc), ap0 = band(g0 - v0 - S.op - S.lnc);
+#else
+  constexpr Band an0 = {0, 1, 1, 0}, ap0 = {0, 1, 1, 0}, an1 = an0, ap1 = ap0;
+#endif
   Side Ln, Lp;
   real hm = 0, epsm = 0, hi = h[0], Fnl = 0, Fpl = 0, at_x = 0;
   real J1 = 0, J3 = 0, J4 = 0, J5 = 0, J0 = 0;                 // the current over the last interval, as Jm
@@ -126,6 +131,10 @@ extern "C" __global__ void admittance(Args A) {
 #endif
     }
     // ---- the steady state's fluxes and rates, as in transient.cu
+#if STAT
+    const double lnc1 = last && i < NP ? sg[si + 1].lnc : S.lnc;
+    Band an1 = band(f1 + v1 + on1 - lnc1), ap1 = band(g1 - v1 - op1 - lnc1);
+#endif
     const real dv = (real)(v1 - v0), ih = 1 / hi;
     Side n0, n1, p0, p1;
     real cn_ = S.mun * ih, cp_ = S.mup * ih;
@@ -134,19 +143,30 @@ extern "C" __global__ void admittance(Args A) {
     const real ln_ = rise_of(X_.gn, dv, ih, sn_), lp_ = rise_of(X_.gp, dv, ih, sp_), fmn = exp(ln_), fmp = exp(lp_);
     cn_ *= fmn; cp_ *= fmp;
 #endif
-    edge(dv + (real)(on1 - S.on), (real)(f1 - f0), cn_, n0, n1);
-    edge(-dv - (real)(op1 - S.op), (real)(g1 - g0), cp_, p0, p1);
+#if SURF && STAT
+    SURFACES(branch, i)
+#endif
+    edge(dv + (real)(on1 - S.on) - (an1.w - an0.w), (real)(f1 - f0), cn_, n0, n1);
+    edge(-dv - (real)(op1 - S.op) - (ap1.w - ap0.w), (real)(g1 - g0), cp_, p0, p1);
+#if STAT
+#if SURF
+    atn.flux(i, n0, n1); atp.flux(i, p0, p1);
+#endif
+    degenerate(an0, an1, n0, n1); degenerate(ap0, ap1, p0, p1);
+#endif
 #if FIELD
     n0.e += n0.F * sn_; n1.e += n1.F * sn_; p0.e -= p0.F * sp_; p1.e -= p1.F * sp_;
 #endif
-#if SURF
+#if SURF && STAT
+    atn.follow(n0, n1); atp.follow(p0, p1);
+#elif SURF
     if (i == 0 || i == NP) {
       const int k = i ? 2 : 0;
       if (branch >> k & 1) contact(D.S[k], cn_, dv + (real)(on1 - S.on), i, n0, n1);
       if (branch >> k & 2) contact(D.S[k + 1], cp_, -dv - (real)(op1 - S.op), i, p0, p1);
     }
 #endif
-    const real n = expd(f0 + v0 + S.on), p = expd(g0 - v0 - S.op), fu = S.eps * ih, Fn = n * n0.F, Fp = p * p0.F;
+    const real n = expd(f0 + v0 + S.on) * an0.g, p = expd(g0 - v0 - S.op) * ap0.g, ni2 = S.ni2 * an0.g * ap0.g, fu = S.eps * ih, Fn = n * n0.F, Fp = p * p0.F;
 #if NI
     Side q0[NI], q1[NI];
     real den[NI];
@@ -162,7 +182,7 @@ extern "C" __global__ void admittance(Args A) {
       const real fl = epsm * ihm + jump;
       real kd = S.kd, aug = 0, by_l = 0, by_r = 0, Rnn_ = 0, Rnp_ = 0;
 #if FIELD
-      const real W_ = np - S.ni2, kd0 = S.kd + X_.kln * (X_.before > 0 ? fnl : fmn) + X_.klp * (X_.before > 0 ? fpl : fmp);
+      const real W_ = np - ni2, kd0 = S.kd + X_.kln * (X_.before > 0 ? fnl : fmn) + X_.klp * (X_.before > 0 ? fpl : fmp);
       const real k_l = X_.kln * fnl * snl + X_.klp * fpl * spl, k_r = X_.kln * fmn * sn_ + X_.klp * fmp * sp_;
       real by_k = W_;
       kd = kd0;
@@ -181,17 +201,20 @@ extern "C" __global__ void admittance(Args A) {
 #endif
       if (X_.before > 0) by_l += by_k * k_l; else by_r += by_k * k_r;
       aug = X_.an * n + X_.ap * p;
-      Rnn_ = X_.an * n * W_; Rnp_ = X_.ap * p * W_;
+      Rnn_ = X_.an * n * an0.s * W_; Rnp_ = X_.ap * p * ap0.s * W_;
 #endif
-      Rnn_ += (kd + aug) * np; Rnp_ += (kd + aug) * np;
+      Rnn_ += (kd + aug) * (np * an0.s + ni2 * an0.u); Rnp_ += (kd + aug) * (np * ap0.s + ni2 * ap0.u);
       cx Rnn = Rnn_, Rnp = Rnp_, Rpn = Rnn_, Rpp = Rnp_, qn = 0, qp = 0, wn = 0, wp = 0;
 #if NLEV
       const Level* const lv = A.lev + ((size_t)dev * NSEG + si) * NLEV;
       for (int l = 0; l < NLEV; ++l) {
-        const Level T = lv[l];
+        Level T = lv[l];
         if (!(T.nt > 0)) continue;
+        T.cn0 *= an0.g; T.cp0 *= ap0.g;
         const real q = T.cn * n, r = T.cp * p, an = q + T.cn0, ap = r + T.cp0, a = an + ap, ia = 1 / a;
-        const real by_n = T.nt * q * (r + T.cn0) * ia, by_p = T.nt * r * (q + T.cp0) * ia;   // by ln n, ln p at a fixed occupation
+        // by ln n, ln p (eta) at a fixed occupation
+        const real by_n = T.nt * (q * an0.s * (r + T.cn0) + T.cn0 * an0.u * (q + T.cp0)) * ia;
+        const real by_p = T.nt * (r * ap0.s * (q + T.cp0) + T.cp0 * ap0.u * (r + T.cn0)) * ia;
         const Follow to(a, lap, dt);
         Rnn += by_n * ia * (cx(ap) + an * to.miss); Rnp += by_p * ia * an * to.rate;
         Rpn += by_n * ia * ap * to.rate;            Rpp += by_p * ia * (cx(an) + ap * to.miss);
@@ -210,25 +233,29 @@ extern "C" __global__ void admittance(Args A) {
         if (last && S.ion >> 16) {
           wide = reach = true;
           const ILevel* const lv = A.ilev + ((size_t)dev * NIF + (S.ion >> 16) - 1) * NILEV;
-          const real nn[2] = {n, expd(f1 + v1 + on1)}, pp[2] = {p, expd(g1 - v1 - op1)};
+          const real nn[2] = {n, expd(f1 + v1 + on1) * an1.g}, pp[2] = {p, expd(g1 - v1 - op1) * ap1.g};
+          const Band bn[2] = {an0, an1}, bp[2] = {ap0, ap1};
           const real far_x[2] = {at_x * vol, (at_x + hi) * D.vol * (hi + h[min(i + 1, NP)])};
           cx wt[4] = {cx(0), cx(0), cx(0), cx(0)};
           for (int l = 0; l < NILEV; ++l) {
-            const ILevel T = lv[l];
+            ILevel T = lv[l];
             if (!(T.nt > 0)) continue;
+            for (int k = 0; k < 2; ++k) { T.e[k] *= bn[k].g; T.c[k] *= bp[k].g; }
             const real q[2] = {T.cn * nn[0], T.cn * nn[1]}, r[2] = {T.cp * pp[0], T.cp * pp[1]};
             const real e = T.e[0] + T.e[1], c = T.c[0] + T.c[1], a = q[0] + q[1] + r[0] + r[1] + e + c, ia = 1 / a;
             const real full = (q[0] + q[1] + c) * ia, empty = (r[0] + r[1] + e) * ia, charged = T.charged != 0 ? real(0.5) : real(0);
             const Follow to(a, lap, dt);
 #pragma unroll
             for (int j = 0; j < 4; ++j) {                      // by ln n left, right, ln p left, right
-              const real dq = j < 2 ? q[j & 1] : real(0), dr = j < 2 ? real(0) : r[j & 1], df = (dq * empty - full * dr) * ia;
+              const int b = j & 1;                               // a fixed occupation's rates
+              const real dq = j < 2 ? q[b] * bn[b].s * empty + T.e[b] * bn[b].u * full : real(0);
+              const real dr = j < 2 ? real(0) : r[b] * bp[b].s * full + T.c[b] * bp[b].u * empty, df = (dq - dr) * ia;
               const cx ch = charged * T.nt * df * to.store;
 #pragma unroll
               for (int k = 0; k < 2; ++k) {
                 const bool here = (j & 1) == k;
-                const cx Rn = T.nt * (cx(here ? dq * empty : real(0)) - (q[k] + T.e[k]) * df * to.rate);
-                const cx Rp = T.nt * (cx(here ? dr * full : real(0)) + (r[k] + T.c[k]) * df * to.rate);
+                const cx Rn = T.nt * (cx(here ? dq : real(0)) - (q[k] + T.e[k]) * df * to.rate);
+                const cx Rp = T.nt * (cx(here ? dr : real(0)) + (r[k] + T.c[k]) * df * to.rate);
                 cx (*const in)[2] = k ? (here ? ownR : backR) : (here ? own : far);
                 in[0][j >> 1] += ch; in[1][j >> 1] += Rn; in[2][j >> 1] += Rp;
                 wt[j] -= far_x[k] * (Rp - Rn + lap * ch);
@@ -241,15 +268,21 @@ extern "C" __global__ void admittance(Args A) {
         qn += own[0][0]; qp += own[0][1]; Rnn += own[1][0]; Rnp += own[1][1]; Rpn += own[2][0]; Rpp += own[2][1];
       }
 #endif
-      Rnn += n * lap; Rpp += p * lap;
+      const real nd = n * an0.s, pd = p * ap0.s;
+      Rnn += nd * lap; Rpp += pd * lap;
       real ions = 0;
 #if NI
       SPECIES ions += den[s_];
 #endif
       // ---- the rows (Poisson, electrons, holes, ions) in (v, f, g, h), and the elimination
-      const real sP = 1 / (fl + fu + (n + p + ions) * H), sH = H * sP, a00 = fl * sP, c00 = fu * sP;
+      const real sP = 1 / (fl + fu + (nd + pd + ions) * H), sH = H * sP, a00 = fl * sP, c00 = fu * sP;
       const real in = vol * fmin(1 / n, real(1e33)), ip = vol * fmin(1 / p, real(1e33)),
                  dF = n > real(1e-20) ? (Fn - Fnl) / n : n0.F - Ln.F, dG = p > real(1e-20) ? (Fp - Fpl) / p : p0.F - Lp.F;
+#if STAT
+      const real dS = SUM(n0) - SUM(Ln), dT = SUM(p0) - SUM(Lp);
+#else
+      const real dS = dF, dT = dG;
+#endif
       const real t1 = 1 / (n0.c + Ln.c + fabs(Rnn.re) * in + fabs(Rnn.im) * in + fabs(dF));
       const real t2 = 1 / (p0.c + Lp.c + fabs(Rpp.re) * ip + fabs(Rpp.im) * ip + fabs(dG));
       const real u1 = -in * t1, u2 = -ip * t2;
@@ -260,10 +293,10 @@ extern "C" __global__ void admittance(Args A) {
       for (int r = 0; r < NU; ++r)
 #pragma unroll
         for (int c = 0; c < NU; ++c) N[r][c] = 0;
-      N[0][0] = -sH * (cx(n + p + ions) + qn - qp); N[0][1] = -sH * (cx(n) + qn); N[0][2] = sH * (cx(p) - qp);
-      N[1][0] = cx(dF * t1) + u1 * (Rnn - Rnp); N[1][1] = cx(dF * t1) + u1 * Rnn; N[1][2] = u1 * Rnp;
-      N[2][0] = cx(-dG * t2) + u2 * (Rpn - Rpp); N[2][1] = u2 * Rpn; N[2][2] = cx(dG * t2) + u2 * Rpp;
-      cx m11 = cx(-(n0.o + Ln.F) * t1) + u1 * Rnn, m22 = cx(-(p0.o + Lp.F) * t2) + u2 * Rpp;   // N11 - c11, N22 - c22
+      N[0][0] = -sH * (cx(nd + pd + ions) + qn - qp); N[0][1] = -sH * (cx(nd) + qn); N[0][2] = sH * (cx(pd) - qp);
+      N[1][0] = cx(dS * t1) + u1 * (Rnn - Rnp); N[1][1] = cx(dS * t1) + u1 * Rnn; N[1][2] = u1 * Rnp;
+      N[2][0] = cx(-dT * t2) + u2 * (Rpn - Rpp); N[2][1] = u2 * Rpn; N[2][2] = cx(dT * t2) + u2 * Rpp;
+      cx m11 = cx(-(n0.o + SUM(Ln)) * t1) + u1 * Rnn, m22 = cx(-(p0.o + SUM(Lp)) * t2) + u2 * Rpp;   // N11 - c11, N22 - c22
 #if NI
       SPECIES N[0][3 + s_] = -Z(s_) * den[s_] * sH;
 #endif
@@ -414,11 +447,14 @@ extern "C" __global__ void admittance(Args A) {
         for (int c = 0; c < NU; ++c) row[c] = to[c];
       }
       if (i == NP) {
-        J0 = Fn; J1 = n * n0.c; J2 = cx(n * n0.e) - (D.vol * fu) * lap; J3 = Fp; J4 = p * p0.c; J5 = -p * p0.e;
+        J0 = n * SUM(n0); J1 = n * n0.c; J2 = cx(n * n0.e) - (D.vol * fu) * lap; J3 = p * SUM(p0); J4 = p * p0.c; J5 = -p * p0.e;
       }
     }
     at_x += hi;
     Fnl = Fn; Fpl = Fp; v0 = v1; f0 = f1; g0 = g1; Ln = n1; Lp = p1; hm = hi; epsm = S.eps;
+#if STAT
+    an0 = an1; ap0 = ap1;
+#endif
 #if NI
     SPECIES hq0[s_] = hq1[s_];
 #endif

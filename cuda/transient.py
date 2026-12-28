@@ -16,6 +16,8 @@ SEG = np.dtype([("on", "f8"), ("op", "f8")]
                + [("end", "i4"), ("ion", "i4")])  # fmt: skip
 SEG_IONS = np.dtype([*((k, SEG[k]) for k in SEG.names), ("mu0", "f4"), ("mu1", "f4"),
                      ("pad", "f4", 2)])  # fmt: skip
+#: `Seg` with ions, and with another statistics than Boltzmann's (`STAT` in the kernel)
+STATISTICS = ("boltzmann", "blakemore", "fermi-dirac")
 #: The rates that follow the field, and Auger's (`More` in the kernel), `x_` before the names among
 #: `_fields`' values by point; what of them a parameter moves
 MORE = np.dtype([*((k, "f4") for k in ("gn", "gp", "an", "ap", "kln", "klp", "before", "P0",
@@ -74,6 +76,7 @@ class Layout(NamedTuple):
     moves: dict
     ions: tuple = ()  # `_regions` at each run's last point, the regions, their ends
     edges: np.ndarray = np.zeros(0, int)  # `_interfaces`
+    stat: int = 0  # `_statistics`
 
 
 def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, dict]:
@@ -99,6 +102,9 @@ def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, d
            "eps": 2 * g("eps") * Vt / (Q * N0 * L**2), "kd": g("rec", "kd") * N0,
            "ni2": g("rec", "ni2") / N0**2,
            "dop": ends(g("s", "dop") + g("s", "a_fix") - g("s", "c_fix")) / N0}  # fmt: skip
+    if "stat" in b["s"]:  # another statistics (`_excess`)
+        ((kind, inverse),) = b["s"]["stat"].items()
+        seg["lnc"] = -xp.log(xp.asarray(inverse, dtype=float) * N0)
     Nt = g("s", "Nt")
     several = Nt.shape[2] if Nt.ndim == 3 else 1
 
@@ -127,6 +133,11 @@ def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, d
            "jn": -g("left_elec") * Q * MU0 * vt * N0 / L[:, 0],
            "floor": g("s", "n_floor")[:, 0] / N0,
            "jscale": g("J_scale") * L[:, 0] / (Q * MU0 * vt * N0)}  # fmt: skip
+    if "lnc" in seg:  # f and g are the quasi-Fermi logarithms
+        for end, i in (("L", 0), ("R", -1)):
+            for carrier in "np":
+                k = f"l{carrier}{end}"
+                dev[k] = dev[k] + _excess(dev[k] - seg["lnc"][:, i], kind, xp)
     dev["S"], dev["both"] = -xp.ones((n, 4)), xp.zeros(n)
     if "ct" in b["s"]:  # finite surface recombination
         S = g("s", "ct", "S")
@@ -139,6 +150,13 @@ def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, d
         for place, kind in enumerate(sorted({kind for kind, _ in regions})):
             seg[f"mu{place}"] = g(("mu_a", "mu_c")[kind]) / MU0
     return seg, lev, dev, {"h": g("h"), "G": g("G") / N0}
+
+
+def _excess(ln_u, kind: str, xp):
+    """`jaxdd.statistics.excess`, the excess potential at `ln(n/N_c)`, in NumPy or JAX."""
+    from jaxdd.statistics import excess
+
+    return xp.asarray(excess(ln_u, kind))
 
 
 def _more_fields(b: dict, xp, ends) -> dict:
@@ -195,7 +213,8 @@ def _braun_tables(cE, kind) -> np.ndarray:
 
 def _interface_fields(b: dict, xp, edges) -> dict:
     """The interfaces' levels (devices x interfaces x levels), `int_` before `ILEVEL`'s names."""
-    ti = {k: xp.asarray(v, dtype=float) for k, v in b["s"]["ti"].items()}
+    ti = {k: xp.asarray(v, dtype=float) for k, v in b["s"]["ti"].items()
+          if k != "stat"}  # fmt: skip
     levels = ti["Nt"].shape[2] if ti["Nt"].ndim == 3 else 1
 
     def at(k):
@@ -267,11 +286,11 @@ def layout(b: dict, tangents: list[dict] = ()) -> Layout:
         raise ValueError("devices of several structures: their ions differ in their regions")
     if np.any(edges != edges[0]):
         raise ValueError("devices of several structures: their interfaces differ")
-    return Layout(last[0], used, _moves(c), ions, edges[0])
+    return Layout(last[0], used, _moves(c), ions, edges[0], _statistics(b))
 
 
 def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np.ndarray]:
-    if extra := set(b["s"]) - KNOWN - {"tq", "tcwe", "ti", "ct"} - FIELD_KEYS:
+    if extra := set(b["s"]) - KNOWN - {"tq", "tcwe", "ti", "ct", "stat"} - FIELD_KEYS:
         raise ValueError(f"not in the prototype: {sorted(extra)}")
     if np.any(np.asarray(b["free"], dtype=float) > 0):
         raise ValueError("not in the prototype: free ends")
@@ -283,7 +302,7 @@ def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np
         fseg["ion"] = where
     used = (flev["nt"] > 0).any((0, 1))  # a level no device has takes no time
     every = [
-        v.astype(SEG[k] if k in SEG.names else "f4")
+        v.astype("f8" if k in ("on", "op", "lnc") else "f4")
         for k, v in fseg.items()
         if not k.startswith("x_")
     ]
@@ -305,10 +324,15 @@ def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np
     seg = {k: v[rows, last] for k, v in fseg.items()}
     lev = {k: v[rows, last][:, :, used] for k, v in flev.items()}
     ions = (seg.pop("ion"), regions, ends) if len(regions) else ()
-    c = _packed(seg, lev, fdev, points, last, ions, edges)
+    c = _packed(seg, lev, fdev, points, last, ions, edges, _statistics(b))
     if len(tangents):
         c.update(_tangents(b, tangents, used, last, c, edges))
     return c, last, used, ions, edges
+
+
+def _statistics(b: dict) -> int:
+    """The carriers' statistics, by its place in `STATISTICS`."""
+    return STATISTICS.index(next(iter(b["s"].get("stat", STATISTICS[:1]))))
 
 
 def _regions(b: dict) -> tuple[np.ndarray, list, np.ndarray]:
@@ -340,10 +364,14 @@ def _regions(b: dict) -> tuple[np.ndarray, list, np.ndarray]:
     return where, regions, ends
 
 
-def _packed(seg: dict, lev: dict, dev: dict, points: dict, last, ions=(), edges=None) -> dict:
+def _packed(seg: dict, lev: dict, dev: dict, points: dict, last, ions=(), edges=None,
+            stat=0) -> dict:  # fmt: skip
     """`_fields`' values at each run's last point as the kernel's records."""
     n, runs = seg["on"].shape
-    c = {"seg": np.zeros((n, runs), SEG_IONS if ions else SEG),
+    of_seg = SEG_IONS if ions else SEG
+    if stat:
+        of_seg = np.dtype([*((k, of_seg[k]) for k in of_seg.names), ("lnc", "f8")])
+    c = {"seg": np.zeros((n, runs), of_seg), "stat": np.repeat(stat, n),
          "lev": np.zeros(lev["nt"].shape, LEVEL),
          "dev": np.zeros(n, DEV), "h": np.asarray(points["h"], "f4"),
          "G": np.asarray(points["G"], "f4")}  # fmt: skip
@@ -403,7 +431,10 @@ def _packed_tangents(seg: dict, lev: dict, dev: dict, dG, gen, c: dict) -> dict:
     """The derivatives of `_packed`'s values, devices x parameters x ..., as the kernel's records.
     `dG`: the generation's, in the parameters alone that `gen` marks, those that move it."""
     (n, m), runs = dev["v0"].shape, c["seg"].shape[1]
-    out = {"dseg": np.zeros((n, m, runs), DSEG_IONS if "reg" in c else DSEG),
+    of_seg = DSEG_IONS if "reg" in c else DSEG
+    if c["stat"][0]:
+        of_seg = [(k, "f4") for k in (*DSEG.names, "lnc", *of_seg.names[len(DSEG) :])]
+    out = {"dseg": np.zeros((n, m, runs), of_seg),
            "ddev": np.zeros((n, m), DDEV),
            "dlev": np.zeros((n, m, *c["lev"].shape[1:]), DLEVEL),
            "dG": np.ascontiguousarray(dG, "f4"), "gen": np.repeat(gen[None], n, 0)}  # fmt: skip
@@ -482,7 +513,7 @@ def from_jax(values, shape: Layout, derivatives=None) -> dict:
 
     c = _packed(*(host(v) for v in values), shape.last,
                 shape.ions and (shape.ions[0][0], shape.ions[1], shape.ions[2][0]),
-                shape.edges)  # fmt: skip
+                shape.edges, shape.stat)  # fmt: skip
     if derivatives is not None:
         m = shape.moves["NPAR"]
         gen = np.array([shape.moves["P_GEN"] >> a & 1 for a in range(m)], bool)
@@ -507,7 +538,7 @@ def program(t, V, oc, G, relative, frozen=False) -> np.ndarray:
     jump = np.zeros(t.shape, bool)
     jump[:, 1:] = t[:, :-1] == 0  # the first time after the steady state
     slope = np.diff(s["V"], axis=1) / np.where(steady, 1, dt)
-    size = np.abs(np.where(steady, 0, slope)).max(1, keepdims=True)
+    size = np.abs(np.where(steady, 0, slope)).max(1, keepdims=True, initial=0)
     jump[:, 2:] |= np.abs(np.diff(slope, axis=1)) > 1e-6 * size
     # between steady states in the voltage: not where it is unknown or one of the last three
     known = np.ones(t.shape, bool)
@@ -611,6 +642,7 @@ def _moves(c: dict) -> dict:
         p["P_MORE"] = bits(c["dmore"], *DMORE.names)
     if "dilev" in c:
         p["P_INT"] = bits(c["dilev"], *DILEVEL.names)
+    p["P_LNC"] = bits(seg, "lnc") if "lnc" in seg.dtype.names else 0
     p["P_FLUX"] = p["P_BAND"] | bits(seg, "mun_r", "mup_r")
     return {"NPAR": seg.shape[1], **p}
 
@@ -647,6 +679,7 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         raise ValueError("the admittance is that of steady states")
     shapes = (
         f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DNSEG={c['seg'].shape[1]}",
+        f"-DSTAT={c['stat'][0]}",
         f"-DNLEV={NLEV}", f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
         f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DSURF={int((c['dev']['S'] >= 0).any())}",
         f"-DFIELD={int('more' in c)}", f"-DNTAB={c['tab'].shape[1] if 'tab' in c else 0}",

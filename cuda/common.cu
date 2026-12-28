@@ -14,8 +14,9 @@ typedef real num;
 
 #define INL __device__ __forceinline__
 INL real clamp(real x, real c) { return fmin(fmax(x, -c), c); }
+#define LEAST (-83.0)                   // the least logarithm of a density
 INL real expd(double t) {               // exp of an FP64 argument to the last digits of `real`
-  t = fmin(fmax(t, -83.0), 80.0);
+  t = fmin(fmax(t, LEAST), 80.0);
   const real k = rint((real)t * real(1.4426950408889634));
   return exp((real)(t - (double)k * 0.6931471805599453)) * exp2(k);
 }
@@ -45,7 +46,12 @@ INL void bern(real x, real& B, real& Bm, real& dB, real& dBm) {
 // near end; over the density at its left end (L, for the row of the left point) and at its
 // right end (R). A step common to both ends changes it by the flux itself (the row's sum), one of
 // the near end alone by F - c = -o, which the difference loses where the far end is far above.
-struct Side { real F, c, e, o; };
+struct Side {
+  real F, c, e, o;
+#if STAT
+  real S;                              // the row's sum, F by Boltzmann's statistics
+#endif
+};
 INL void edge(real x, real d, real g, Side& L, Side& R) {
   d = clamp(d, 60);
   real B, Bm, dB, dBm;

@@ -80,10 +80,10 @@ voltage, is solved again in FP64. This does not catch every error (the 9 devices
 `transient.py` solves `jaxdd.solve_transient`'s steps: at a given voltage, with a series resistance
 and a shunt, and at the open circuit; any number of trap levels in the bulk and at the interfaces,
 neutral or charged, whose occupation follows in time; contacts with a finite surface recombination,
-for extraction alone or in both directions; Auger recombination, field-dependent mobilities,
-Langevin's rate in the field, Braun's dissociation; mobile anions, cations or both, alike or not, in one region or
-several, also up to a contact. 400 points, on the RTX 4070 Ti
-SUPER:
+for extraction alone or in both directions; Blakemore's and Fermi and Dirac's statistics; Auger
+recombination, field-dependent mobilities, Langevin's rate in the field, Braun's dissociation; mobile
+anions, cations or both, alike or not, in one region or several, also up to a contact. 400 points, on
+the RTX 4070 Ti SUPER:
 
 | Input, 256 variants | Steps | Kernel, devices/s | JAX solver, batch 256 | Error at most |
 |---|---|---|---|---|
@@ -123,9 +123,15 @@ that by the grid's error. All devices converge in FP32.
   that blocks (`S` = 3e-4 m/s, 2e24 electrons per m³ in front of it).
 - With `S` for extraction alone (the default) which way a contact acts is chosen near the solution, as
   in the JAX solver. At the kink between the two a step can be without a solution that agrees with its
-  choice: where both give the same current to 1e-4 of its scale, either is taken. Of 512
-  photovoltages with four such velocities drawn between 1e-4 and 1e5 m/s none fails (the JAX solver
-  does not converge for 1 in 5), of 512 J-V curves 13.
+  choice: where both give the same current to 1e-4 of its scale, either is taken. Where the choices go
+  in circles all combinations of the contacts are tried. Of 512 photovoltages with four such velocities
+  drawn between 1e-4 and 1e5 m/s none fails (the JAX solver does not converge for 1 in 5). Of 512 J-V
+  curves up to 1.2 V 32 end at a voltage from 0.95 V on where no combination agrees with its solution.
+- With another statistics the unknowns are the quasi-Fermi logarithms themselves, and the density
+  follows from them, `N_c F(eta)`: no inverse function, the same number of Newton steps, and curves at
+  93 % of the rate (transients 82 to 90 %). For layers with 1e24 dopants and 8e23 states per m³ a J-V
+  curve is within 3e-5 of 250 A/m² of the JAX solver's, where Boltzmann's statistics is off by 2.4.
+  At a contact with a finite surface recombination the contact's density takes a few scalar Newton steps.
 - Braun's probability, an integral over the pairs' distances, is a table in the logarithm of its rates
   for each layer, made with the arrays (error below 1e-6). SIMsalabim's coarser integration
   (`braun="simss"`) is refused.
@@ -155,6 +161,8 @@ frequencies from 0.01 Hz to 100 MHz, on the RTX 4070 Ti SUPER (`bench_transients
 - At a contact that blocks, where the real part is 1e-5 S/m² and below, it differs from the JAX
   solver's by up to 4e-8 S/m². There the kernel's grows with the frequency's square, as it has to,
   and the JAX solver's does not.
+- In a dense layer without depletion (1e24 per m³) the real parts differ by up to 3e-4 of their value.
+  The JAX solver's own moves by 3e-5 there when its state changes by round-off.
 - There are no derivatives of the impedance in the parameters.
 
 ### Derivatives
@@ -184,6 +192,9 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 - In FP32 what is solved for is their change over the step, and their differences between
   neighbouring points are kept beside them. Without the first the error is 1e-2 at the median,
   without the second up to 0.2 of the signal in weak light.
+- Where a dense layer (1e24 per m³) lies at a contact without depletion, what FP32 leaves of the first
+  derivatives decays with the layer's dielectric relaxation: 0.8 of 250 A/m² in the first picoseconds,
+  2e-4 after 0.3 ns. `real="double"` has none of it.
 - The threads of a warp wait for each other before such a step. It costs about eight others, and
   128 threads per multiprocessor (192 for J-V curves) are the fastest: more spill beyond the L1
   cache.
@@ -198,9 +209,8 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 
 ## What it does not do
 
-Refused with an error by both kernels: other statistics than Boltzmann's, free surfaces and ions
-bounded by their sites. `curve.cu`, the faster one for J-V curves with alike anions and cations, has no
+Refused with an error by both kernels: free surfaces and ions bounded by their sites. `curve.cu`, the
+faster one for J-V curves with alike anions and cations, has no other statistics than Boltzmann's,
 charged traps, trap levels, interface traps, finite surface recombination, rates in the field, Auger
-recombination, several ion regions, ions up to a contact, series resistance
-(`external_voltages` gives its curves' from the currents) or derivatives: `transient.cu` has. Neither
-runs on several GPUs.
+recombination, several ion regions, ions up to a contact, series resistance (`external_voltages`
+gives its curves' from the currents) or derivatives: `transient.cu` has. Neither runs on several GPUs.

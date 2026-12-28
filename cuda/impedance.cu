@@ -242,7 +242,7 @@ extern "C" __global__ void admittance(Args A) {
           const ILevel* const lv = A.ilev + ((size_t)dev * NIF + (S.ion >> 16) - 1) * NILEV;
           const real nn[2] = {n, expd(f1 + v1 + on1) * an1.g}, pp[2] = {p, expd(g1 - v1 - op1) * ap1.g};
           const Band bn[2] = {an0, an1}, bp[2] = {ap0, ap1};
-          const real far_x[2] = {at_x * vol, (at_x + hi) * D.vol * (hi + h[min(i + 1, NP)])};
+          const real far_x[2] = {at_x * vol, (at_x + hi * D.per) * D.vol * (hi + h[min(i + 1, NP)])};
           cx wt[4] = {cx(0), cx(0), cx(0), cx(0)};
           for (int l = 0; l < NILEV; ++l) {
             ILevel T = lv[l];
@@ -459,7 +459,7 @@ extern "C" __global__ void admittance(Args A) {
         J0 = n * SUM(n0); J1 = n * n0.c; J2 = cx(n * n0.e) - (D.vol * fu) * lap; J3 = p * SUM(p0); J4 = p * p0.c; J5 = -p * p0.e;
       }
     }
-    at_x += hi;
+    at_x += hi * D.per;
     Fnl = Fn; Fpl = Fp; deep_n = f0 + v0 + S.on < LEAST; deep_p = g0 - v0 - S.op < LEAST; v0 = v1; f0 = f1; g0 = g1; Ln = n1; Lp = p1; hm = hi; epsm = S.eps;
 #if STAT
     an0 = an1; ap0 = ap1;

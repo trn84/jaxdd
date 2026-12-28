@@ -40,7 +40,7 @@ LEVEL = np.dtype([(k, "f4") for k in ("cn", "cp", "cn0", "cp0", "nt", "charged")
 DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR", "wl", "wr", "gp",
                                     "R", "Gsh")]
                + [(k, "f4") for k in ("vol", "jn", "floor", "jscale")]
-               + [("S", "f4", 4), ("both", "f4"), ("gauge", "f4")]
+               + [("S", "f4", 4), ("both", "f4"), ("gauge", "f4"), ("per", "f4"), ("pad", "f4")]
                + [("first", "i4"), ("count", "i4")])  # fmt: skip
 #: The derivatives in one parameter; `_r`: relative to the field itself
 DSEG = np.dtype([(k, "f4") for k in ("on", "op", "mun_r", "mup_r", "eps_r", "kd", "ni2", "dop")])
@@ -139,7 +139,7 @@ def _fields(b: dict, xp=np, regions=(), edges=None, free=0) -> tuple[dict, dict,
            "wl": g("W_L") / vt - ref_n, "wr": g("W_R") / vt - ref_n, "gp": ref_n + ref_p,
            "R": g("R_series"), "Gsh": g("G_shunt"), "vol": 0.5 * L[:, 0] ** 2 / (vt * MU0),
            "jn": -g("left_elec") * Q * MU0 * vt * N0 / L[:, 0],
-           "floor": g("s", "n_floor")[:, 0] / N0,
+           "floor": g("s", "n_floor")[:, 0] / N0, "per": 1 / g("h")[:, : P - 1].sum(1),
            "jscale": g("J_scale") * L[:, 0] / (Q * MU0 * vt * N0)}  # fmt: skip
     if "lnc" in seg:  # f and g are the quasi-Fermi logarithms
         for end, i in (("L", 0), ("R", -1)):

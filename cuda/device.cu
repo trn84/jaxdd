@@ -57,6 +57,7 @@ struct Dev {
   float S[4], both;    // the contacts' recombination velocities (electrons, holes; left, right) in the
   float gauge;         // unit of a mobility over an interval, < 0 infinite; 0: extraction alone has them. At a free
                        // end the surface's. `gauge`: which carrier is the majority at the last point, 1 electrons, 2 holes
+  float per, pad;      // 1 over the sum of the intervals, which the grid leaves slightly off 1
   int first, count;    // its steps
 };
 // The derivatives in one parameter: of the fields above, _r relative to the field itself

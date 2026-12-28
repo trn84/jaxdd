@@ -17,7 +17,7 @@ the API, and says so here.
   median, by up to a few 1e-4 in single hard devices. It is compiled at run time, without a
   compiler on the machine. jaxdd itself does not use it: the JAX solver stays the default and the
   reference (docs/hardware.md, "The CUDA kernel, and when the JAX solver is the better choice").
-  The test suite does not cover it yet.
+  `tests/test_cuda_kernel.py` compares both; it is skipped without an NVIDIA GPU.
 
 ### Fixed
 

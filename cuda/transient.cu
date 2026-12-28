@@ -328,7 +328,7 @@ extern "C" __global__ void transients(Args A) {
     const bool tangents = false;
 #endif
 #if NPAR || NI || NLEV || NIF
-    real at_x = 0;                                             // how far along the device
+    real at_x = 0;                                             // how far along the device, 1 at its end
 #endif
     if (L.dev < 0) continue;
     ++done_steps;
@@ -923,7 +923,7 @@ extern "C" __global__ void transients(Args A) {
             const ILevel* const lv = A.ilev + ((size_t)L.dev * NIF + place) * NILEV;
             const real nn[2] = {n, expd(f1 + v1 + on1) * an1.g}, pp[2] = {p, expd(g1 - v1 - op1) * ap1.g};
             const real ss[4] = {an0.s, an1.s, ap0.s, ap1.s}, uu[4] = {an0.u, an1.u, ap0.u, ap1.u}, gg[4] = {an0.g, an1.g, ap0.g, ap1.g};
-            const real far_x[2] = {at_x * vol, (at_x + hi) * D.vol * (hi + pt[min(i + 1, NP)].h[w])};
+            const real far_x[2] = {at_x * vol, (at_x + hi * D.per) * D.vol * (hi + pt[min(i + 1, NP)].h[w])};
             const bool turn = fresh && moving;
             real wt[4] = {0, 0, 0, 0};                         // the takes' derivatives, weighted
 #if NPAR
@@ -1529,12 +1529,12 @@ extern "C" __global__ void transients(Args A) {
 #endif
         }
       }
-      mean += hi * held;
+      mean += hi * D.per * held;
 #if NPAR
-      if (tangents) EACH if (HAS(P_H, a)) { xl[a] += lam[a] * hi; lamm[a] = lam[a]; }
+      if (tangents) EACH if (HAS(P_H, a)) { xl[a] += lam[a] * hi * D.per; lamm[a] = lam[a]; }
 #endif
 #if NPAR || NI || NLEV || NIF
-      at_x += hi;
+      at_x += hi * D.per;
 #endif
       Dl = Dr; Fnl = Fn; Fpl = Fp; deep_n = tn < LEAST; deep_p = tp < LEAST;
 #if STAT

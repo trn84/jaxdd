@@ -171,7 +171,7 @@ and the reference:
 | | JAX solver | CUDA kernel |
 |---|---|---|
 | Hardware | CPUs, NVIDIA GPUs, AMD MI50 | NVIDIA GPUs alone |
-| Checked against | SIMsalabim (SimSS, ZimT) and textbook laws, by the test suite | the JAX solver, by its benchmarks; no tests in the suite |
+| Checked against | SIMsalabim (SimSS, ZimT) and textbook laws, by the test suite | the JAX solver, by its benchmarks and by `tests/test_cuda_kernel.py`, which is skipped without an NVIDIA GPU and so in the CI |
 | Precision | FP64 | FP32 with an FP64 state. The current of a J-V curve is off by some 1e-8 of its scale in the median and by at most about 1e-5 in ordinary devices. In hard ones (those of `validation/hard.py`) it is off by up to 1e-4 below 1 V and by a few 1e-4 above, which the kernel's own check does not always catch. Single derivatives are off by up to a few percent (`cuda/README.md` names them), and a fit cannot converge as finely. In FP64 throughout (`real="double"`) it has neither limit, at a third to a half of the rate on an A100 and a small part of it on a consumer card |
 | Derivatives | through any computation around the solver, in the light and the voltage of single steps too | in parameters of the device that are named beforehand |
 | Output | also the profiles at every step, and ZimT's columns | voltage, current, emission, impedance, and the state after the last step |

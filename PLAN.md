@@ -96,11 +96,9 @@ decision which to build.
 
 ### 3.4 The CUDA kernel from prototype to solver
 
-`cuda/` ([docs/hardware.md](docs/hardware.md#the-cuda-kernel-and-when-the-jax-solver-is-the-better-choice)) has no tests in the suite and is not part of the
-package. First the tests: every kind of device, statistics, contact and derivative against the JAX
-solver, few devices each, skipped without an NVIDIA GPU. Then its place in the package. **Done when**
-the tests pass, a change that breaks the kernel fails one of them, and a solver is chosen by a
-keyword.
+`cuda/` ([docs/hardware.md](docs/hardware.md#the-cuda-kernel-and-when-the-jax-solver-is-the-better-choice)) is not part of
+the package: who wants it needs the repository. Its tests (`tests/test_cuda_kernel.py`) run on an
+NVIDIA GPU alone. **Done when** the wheel brings it and a solver is chosen by a keyword.
 
 ## 4 Not planned
 

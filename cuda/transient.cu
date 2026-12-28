@@ -125,7 +125,7 @@ struct Lane {
   // stage 0 Poisson and 1 the steady state at 0 V or, in light, the open circuit, the traps
   // neutral; 2 and 3 the same with their charge; 4 the steps
   int dev, stage, k, it, fresh, nh, slow, branch;   // a bit per contact and carrier: S holds
-  real jt;                             // the current at the contacts' last change
+  real jt, jl;                         // the current at the contacts' last change; at the last step
   real hold;                           // a slow start's: 1/dt of the densities' pseudo time
 #if NI
   real dil[NREG];                   // what a region's old densities are scaled by, less 1
@@ -1310,8 +1310,11 @@ extern "C" __global__ void transients(Args A) {
       const double dJ = (double)(D.jn * slope) + D.Gsh;
       const double rest = at.flags & OC ? -Jx : at.V + (at.flags & RELATIVE ? L.Vref : 0.0) - L.Vint - D.R * Jx;
       const double by = at.flags & OC ? dJ : 1 + D.R * dJ;
-      const real most = real(5) / fabs(wr);
-      step = by > 0 ? (real)fmin(fmax(rest / by, -(double)most), (double)most) : (rest > 0 ? most : -most);
+      // Near the solution the slope is Newton's whatever its sign: a mobility in its field can fall with
+      // the voltage, and in the dark the slope is a small difference
+      const bool near = L.it > 0 && L.s1 < real(0.1);
+      const real most = (near && by <= 0 ? 10 * L.s1 : real(5)) / fabs(wr);
+      step = by > 0 || (near && by < 0) ? (real)fmin(fmax(rest / by, -(double)most), (double)most) : (rest > 0 ? most : -most);
       j3 = fix + slope * step;
 #if NPAR
       if (tangents) {
@@ -1486,9 +1489,14 @@ extern "C" __global__ void transients(Args A) {
     // ---- converged? The next step, stage or device
 #ifdef DEBUG
     if (L.dev == DEBUG)
-      printf("stage %d step %d it %d: size %.2e V %.4f j %.4e hold %.1e\n", L.stage, L.k, L.it, (double)size, L.Vint, (double)j3, (double)L.hold);
+      printf("stage %d step %d it %d: size %.2e V %.4f j %.4e step %.2e hold %.1e\n", L.stage, L.k, L.it, (double)size, L.Vint, (double)j3, (double)step, (double)L.hold);
 #endif
     bool ok = poisson ? size < POISSON_TOL : STOP(size, L.s1, L.s2, L.it);
+    // Steps that stay small without becoming smaller, and a current that does not move: a point where
+    // the field changes its sign, and with it the root in a mobility's logarithm
+    const real jnow = j3 + (mean - Jm[3][7]);
+    if (!poisson && !tangents && L.it > 6 && fmax(size, fmax(L.s1, L.s2)) < real(1e-3) && fabs(jnow - L.jl) < real(1e-6) * (D.jscale + fabs(jnow))) ok = true;
+    L.jl = jnow;
 #if SURF
     // Where S holds for extraction alone, an injecting contact is ideal. Which of the two is kept until
     // Newton's steps are small: chosen anew in each of them, they alternate at the kink. From the third
@@ -1502,7 +1510,7 @@ extern "C" __global__ void transients(Args A) {
       int turn = 0;
       for (int k = 0; k < 4; ++k)
         if (D.S[k] >= 0 && fabs(d[k]) > 1e-13 && (d[k] > 0) != (L.branch >> k & 1) && !(turn && L.branch >> 4 > 2)) turn |= 1 << k;
-      const real j = j3 + (mean - Jm[3][7]);
+      const real j = jnow;
       if (L.branch >> 4 > 3 && fabs(j - L.jt) < real(SPREAD) * (D.jscale + fabs(j))) turn = 0;
       if (turn) L.jt = j;
       if (turn) { L.branch = (L.branch ^ turn) + 16; L.s1 = L.s2 = real(1e30); if (L.it < 4 * A.maxit) continue; }

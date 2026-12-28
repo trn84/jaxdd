@@ -137,7 +137,7 @@ def _more_fields(b: dict, xp, ends) -> dict:
     """The rates that follow the field and Auger's by point, `x_` before the names of `MORE`."""
     s = {k: xp.asarray(b["s"][k], dtype=float) for k in FIELD_KEYS & set(b["s"])}
     h = xp.asarray(b["h"], dtype=float)
-    vt, L = (xp.asarray(b[k], dtype=float)[:, None] for k in ("Vt", "L"))
+    vt = xp.asarray(b["Vt"], dtype=float)[:, None]
     n, P = h.shape
     zero = xp.zeros((n, P))
     out = {f"x_{k}": zero for k in MORE.names if k not in ("tab", "pad")} | {"x_kind": zero}
@@ -612,7 +612,7 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
                   + (m > 0) * size * ((9 + 3 * species) * m + NLEV * (2 + m)))  # fmt: skip
     lanes = min(lanes * gpu.sms, -(-n // block) * block)
     lane = np.zeros(lanes, np.dtype([
-        ("d", "f8", 6), ("f", f"f{size}", 6), ("i", "i4", 8), ("jt", f"f{size}"),
+        ("d", "f8", 6), ("f", f"f{size}", 6), ("i", "i4", 8), ("j", f"f{size}", 2),
         ("hold", f"f{size}"),
         ("dil", f"f{size}", regions)], align=True))  # fmt: skip
     lane["i"][:, 0] = -1

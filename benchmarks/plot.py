@@ -4,10 +4,10 @@
     python benchmarks/plot.py --reference "my server"
 
 The entries, each the current measurement: SimSS 5.36 on all cores of the reference machine,
-jaxdd on all cores of the same machine (one process per core), and jaxdd on every GPU measured
-(its best batch), each with its factor over SimSS. A GPU's FP64 rate against its FP32 rate is
-named beside it: jaxdd computes in FP64, which data-centre cards run at half their FP32 rate
-and consumer cards at 1/64.
+jaxdd on all cores of the same machine (one process per core), and on every GPU measured jaxdd
+(its best batch) and the CUDA kernel in `cuda/`, each with its factor over SimSS. A GPU's FP64
+rate against its FP32 rate is named beside it: jaxdd computes in FP64, which data-centre cards
+run at half their FP32 rate and consumer cards at 1/64.
 Writes `benchmarks/speedup-light.svg` and `-dark.svg` and the block between
 `<!-- benchmark:begin -->` and `<!-- benchmark:end -->` in README.md.
 """
@@ -32,19 +32,21 @@ RESULTS = ROOT / "benchmarks" / "results"
 README = ROOT / "README.md"
 BEGIN, END = "<!-- benchmark:begin -->", "<!-- benchmark:end -->"
 
-#: The validated reference palette (categorical slots 1–3, light and dark steps), its ink and
+#: The validated reference palette (categorical slots 1–4, light and dark steps), its ink and
 #: chrome. Every point is labelled, and the table holds every number.
 THEMES = {
     "light": {"surface": "#fcfcfb", "ink": "#0b0b0b", "ink2": "#52514e", "muted": "#898781",
               "grid": "#e1e0d9", "axis": "#c3c2b7",
-              "series": {"simss": "#2a78d6", "cpu": "#eb6834", "gpu": "#1baf7a"}},
+              "series": {"simss": "#2a78d6", "cpu": "#eb6834", "gpu": "#1baf7a",
+                         "kernel": "#f2a600"}},
     "dark": {"surface": "#1a1a19", "ink": "#f0efec", "ink2": "#c3c2b7", "muted": "#898781",
              "grid": "#2c2c2a", "axis": "#383835",
-             "series": {"simss": "#3987e5", "cpu": "#d95926", "gpu": "#199e70"}},
+             "series": {"simss": "#3987e5", "cpu": "#d95926", "gpu": "#199e70",
+                        "kernel": "#d28e05"}},
 }  # fmt: skip
 #: Marker shape per series as well as hue, so identity never rests on colour alone.
-MARKERS = {"simss": "o", "cpu": "s", "gpu": "D"}
-NAMES = {"simss": "SimSS 5.36", "cpu": "jaxdd", "gpu": "jaxdd"}
+MARKERS = {"simss": "o", "cpu": "s", "gpu": "D", "kernel": "^"}
+NAMES = {"simss": "SimSS 5.36", "cpu": "jaxdd", "gpu": "jaxdd", "kernel": "jaxdd's CUDA kernel"}
 #: FP64 against FP32 throughput, by a word in the GPU's name (the vendors' data sheets).
 FP64_RATIO = {"A100": "1/2", "H100": "1/2", "H200": "1/2", "V100": "1/2",
               "GeForce": "1/64", "RTX": "1/64"}  # fmt: skip
@@ -55,15 +57,17 @@ def load() -> list[dict]:
 
 
 def best(report: dict, kind: str) -> dict | None:
-    """A machine's best result of `kind`: "simss", or jaxdd on the "cpu" or the "gpu"."""
-    rows = [r for r in report["results"]
-            if (r["solver"] == "simss" if kind == "simss" else r["device"] == kind)]  # fmt: skip
+    """A machine's best result of `kind`: "simss", jaxdd on the "cpu" or the "gpu", the CUDA
+    "kernel"."""
+    of = {"simss": ("simss", "cpu"), "cpu": ("jaxdd", "cpu"), "gpu": ("jaxdd", "gpu"),
+          "kernel": ("kernel", "gpu")}[kind]  # fmt: skip
+    rows = [r for r in report["results"] if (r["solver"], r["device"]) == of]
     return max(rows, key=lambda r: r["runs_per_s"]) if rows else None
 
 
 def entries_of(reports: list[dict], label: str | None) -> list[tuple[str, dict, dict]]:
     """SimSS on the reference machine (the named one, else the one on the most cores), jaxdd on
-    that machine's cores, jaxdd on every GPU, slowest first."""
+    that machine's cores, jaxdd and the CUDA kernel on every GPU, slowest first."""
     runs = [(r, best(r, "simss")) for r in reports if best(r, "simss")]
     if label:
         runs = [(r, b) for r, b in runs if r["label"] == label]
@@ -73,7 +77,7 @@ def entries_of(reports: list[dict], label: str | None) -> list[tuple[str, dict, 
     out = [("simss", ref, simss)]
     if best(ref, "cpu"):
         out.append(("cpu", ref, best(ref, "cpu")))
-    gpus = [("gpu", r, best(r, "gpu")) for r in reports if best(r, "gpu")]
+    gpus = [(k, r, best(r, k)) for r in reports for k in ("gpu", "kernel") if best(r, k)]
     return out + sorted(gpus, key=lambda e: e[2]["runs_per_s"])
 
 
@@ -88,12 +92,14 @@ def _short_cpu(name: str) -> str:
 def describe(kind: str, report: dict, row: dict, short: bool = False) -> tuple[str, str]:
     """`(solver, hardware and setting)` of an entry; `short` for the figure: the CPU's model
     alone and no FP64 rate (both in the table)."""
-    if kind != "gpu":
+    if kind not in ("gpu", "kernel"):
         cpu = report["machine"]["cpu"]
         return NAMES[kind], f"{_short_cpu(cpu) if short else cpu}, {row['procs']} processes"
     name = row["gpu"].removeprefix("NVIDIA ")
     ratio = next((v for k, v in FP64_RATIO.items() if k in name), None)
     fp64 = f", FP64 at {ratio} of FP32" if ratio and not short else ""
+    if kind == "kernel" and not short:
+        fp64 = ", FP32 with an FP64 state"
     count = row.get("gpus", 1)  # results before the count was recorded: one GPU
     if count > 1:
         return NAMES[kind], f"{count}× {name}, batch {row['batch'] // count} per GPU{fp64}"
@@ -170,7 +176,8 @@ def readme_block(entries: list[tuple[str, dict, dict]]) -> str:
     dark, light = _versioned("speedup-dark.svg"), _versioned("speedup-light.svg")
     picture = (f'<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="{dark}">\n'
                f'  <img src="{light}" '
-               'alt="J-V curves per second: SimSS and jaxdd on CPU cores, jaxdd on GPUs">\n'
+               'alt="J-V curves per second: SimSS and jaxdd on CPU cores, '
+               'jaxdd and its CUDA kernel on GPUs">\n'
                "</picture>")  # fmt: skip
     ref = entries[0][1]
     acc = ref.get("accuracy")
@@ -180,6 +187,14 @@ def readme_block(entries: list[tuple[str, dict, dict]]) -> str:
         "jaxdd computes in FP64: a data-centre GPU runs it at half its FP32 rate, a consumer "
         "card at 1/64, which is why a gaming GPU is barely faster than a desktop CPU here."
     )
+    kernels = [row["against_jaxdd"] for kind, _, row in entries if kind == "kernel"]
+    if kernels:
+        note += (
+            " The CUDA kernel (a prototype for NVIDIA GPUs, [`cuda/`](cuda/README.md)) computes in "
+            "FP32 with its state in FP64; its rate has the copies to and from the card in it, and "
+            f"its currents are within {max(k['max'] for k in kernels):.1e} of the current scale of "
+            f"jaxdd's on {max(k['devices'] for k in kernels)} of the devices."
+        )
     if acc:
         note += (f" jaxdd's curves agree with SimSS's to {acc['max']:.1e} of the current scale "
                  f"on {acc['devices']} of the devices.")  # fmt: skip

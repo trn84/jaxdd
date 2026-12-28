@@ -19,6 +19,11 @@ SimSS and built from those same inputs for jaxdd.
   ("… 2 GPUs"), beside one GPU's result; one GPU of several with `CUDA_VISIBLE_DEVICES=0`.
   The batch is `--gpu-unique` distinct devices tiled to its size (building a device is host
   time, ~25 ms, not the solver's).
+* `kernel` — the CUDA kernel in `cuda/` (FP32 with an FP64 state) on the same devices, only with
+  `--kernel`: `--kernel-batch` devices per GPU, each batch from the host's memory to the currents
+  in the host's memory (`kernel_only_runs_per_s`: without those copies), the first one, with the
+  compilation, excluded. `--kernel-options`: its settings for the card. Its currents are compared
+  with jaxdd's strict solution on the distinct devices.
 * `cpu` — jaxdd on the CPU the way it runs fastest there: one single-threaded process per core
   (`--cpu-procs`, default every logical core), each pinned to its core and solving
   `--cpu-batch` devices `--cpu-repeats` times after its own compilation, all started
@@ -148,6 +153,42 @@ def measure_gpu(batches: list[int], unique: int, repeats: int) -> list[dict]:
         print(f"gpu batch {per_gpu} x {gpus}: {rate:.1f} runs/s (lockstep x{lockstep:.2f})")
         out.append(row)
     return out
+
+
+def measure_kernel(per_gpu: int, unique: int, repeats: int, options: dict) -> dict:
+    sys.path.append(str(ROOT / "cuda"))  # last: it has a `bench` of its own
+    import kernel
+    from bench import variants
+
+    from jaxdd.batch import prepare, solve_batch
+
+    cards = kernel.Cards()
+    count, size = len(cards.gpus), per_gpu * len(cards.gpus)
+    batch = prepare(variants(min(unique, size), SEED, grid="simss"))  # SimSS's devices
+    c = kernel.compact(batch, V)
+    base = len(c["dev"])
+    many = kernel.take(c, np.resize(np.arange(base), size))
+    seconds, inside = [], []
+    for _ in range(1 + repeats):
+        start = time.perf_counter()
+        J, its, info = kernel.solve(many, cards, **options)
+        seconds.append(time.perf_counter() - start)
+        inside.append(info["seconds"])
+    ref, ok, _ = (np.asarray(a) for a in solve_batch(batch, V, strict=True))
+    scale = np.maximum(np.abs(ref).max(1, keepdims=True), 1.0)
+    gaps = np.where(ok & (its[:base] > 0), np.abs(J[:base] - ref) / scale, 0).max(1)
+    runs, total = size * repeats, sum(seconds[1:])
+    row = {"solver": "kernel", "device": "gpu", "gpu": cards.gpus[0].name, "gpus": count,
+           "batch": size, "runs": runs, "seconds": total, "runs_per_s": runs / total,
+           "kernel_only_runs_per_s": runs / sum(inside[1:]), "first_batch_s": seconds[0],
+           "converged": float((its > 0).mean()), "again_in_fp64": info["again"] / size,
+           "steps_needed": float(its.mean()), "options": options,
+           "against_jaxdd": {"devices": base, "median": float(np.median(gaps)),
+                             "max": float(gaps.max())}}  # fmt: skip
+    print(f"kernel batch {per_gpu} x {count}: {row['runs_per_s']:.0f} runs/s, "
+          f"{row['kernel_only_runs_per_s']:.0f} without the copies; against jaxdd "
+          f"{row['against_jaxdd']}")  # fmt: skip
+    return row
 
 
 def _cpu_worker(index: int, batch: int, repeats: int, go, queue) -> None:
@@ -357,6 +398,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--gpu-batches", default="4096,16384", help="devices per GPU")
     parser.add_argument("--gpu-unique", type=int, default=2048)
+    parser.add_argument("--kernel", action="store_true", help="the CUDA kernel too (cuda/)")
+    parser.add_argument("--kernel-batch", type=int, default=393216, help="devices per GPU")
+    parser.add_argument("--kernel-repeats", type=int, default=3)
+    parser.add_argument("--kernel-options", default="", help='e.g. "lanes=384,regs=168,iters=32"')
     parser.add_argument("--cpu-procs", type=int, default=os.cpu_count())
     parser.add_argument("--cpu-batch", type=int, default=2, help="devices per process")
     parser.add_argument("--cpu-repeats", type=int, default=160)
@@ -390,6 +435,14 @@ def main(argv: list[str] | None = None) -> int:
             report["label"] += f" {jax.device_count()} GPUs"
         batches = [int(b) for b in args.gpu_batches.split(",")]
         report["results"] += measure_gpu(batches, args.gpu_unique, args.repeats)
+    if args.kernel:
+        options = dict(o.split("=") for o in filter(None, args.kernel_options.split(",")))
+        row = measure_kernel(args.kernel_batch, args.gpu_unique, args.kernel_repeats,
+                             {k: int(v) for k, v in options.items()})  # fmt: skip
+        if "gpu" in skip and row["gpus"] > 1:
+            report["label"] += f" {row['gpus']} GPUs"
+        report["machine"]["gpu"] = row["gpu"]
+        report["results"].append(row)
     if "cpu" not in skip:
         row = measure_cpu(args.cpu_procs, args.cpu_batch, args.cpu_repeats)
         if row:

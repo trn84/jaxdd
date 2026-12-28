@@ -98,6 +98,33 @@ def test_ambipolar_diffusion_to_a_recombining_surface() -> None:
     np.testing.assert_allclose(r.p, r.n, rtol=1e-12)
 
 
+@pytest.mark.parametrize("free", ["left", "right"])
+def test_one_free_surface_recombines_beside_a_contact(free) -> None:
+    """One free end, the other a contact that takes no carrier (its `S` 0): what the light
+    generates and does not recombine in the bulk (direct alone) recombines at the free surface, by
+    its own `S_n` and `S_p`; the contact keeps its own two."""
+    Sn, Sp, bulk = 100.0, 30.0, {"N_t_bulk": 0}
+    if free == "right":
+        d = stack([HTL, bulk], W_L=5.0, S=(0, 0, Sn, Sp))
+        surfaces, contacts, end = [0, 0, Sn, Sp], [0, 0, -1, -1], -2
+    else:
+        d = stack([bulk, ETL], W_R=4.0, S=(Sn, Sp, 0, 0))
+        surfaces, contacts, end = [Sn, Sp, 0, 0], [-1, -1, 0, 0], 1
+    np.testing.assert_array_equal(d.free_S, surfaces)
+    np.testing.assert_array_equal(d.surface["S"], contacts)
+    r = solve_state(d)
+    assert r.converged
+    h = np.diff(r.x)
+    vol = 0.5 * (h[:-1] + h[1:])
+    vol[0 if free == "left" else -1] += 0.5 * h[0 if free == "left" else -1]  # to the surface
+    n, p, ni = r.n, r.p, d.ni
+    left_over = np.sum(vol * (d.G - d.k_direct * (n * p - ni**2))[1:-1])
+    n, p, ni = n[end], p[end], ni[end]
+    surface = Sn * Sp * (n * p - ni**2) / (Sn * (n + ni) + Sp * (p + ni))
+    assert surface > 0.1 * np.sum(vol * d.G[1:-1])
+    assert surface == pytest.approx(left_over, rel=1e-6)
+
+
 def test_one_free_end_does_not_depend_on_the_voltage_or_the_contacts_role() -> None:
     """With one contact the voltage only moves the potential's gauge: the same densities, the
     potential shifted as a whole; no current."""

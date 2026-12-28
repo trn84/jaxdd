@@ -589,6 +589,13 @@ def _free_ends(setup: Setup) -> tuple[bool, bool]:
     return tuple(setup.raw[k].strip().lower() == "free" for k in ("W_L", "W_R"))
 
 
+def _at_free(free: tuple[bool, bool]) -> tuple[bool, bool, bool, bool]:
+    """For each of `SURFACE_PARAMETERS` (electrons and holes left, then right) whether its end is a
+    free surface."""
+    left, right = free
+    return left, left, right, right
+
+
 def _check_free(setup: Setup, st: Structure) -> None:
     """A free end's surface recombination velocities are its surface's SRH, ≥ 0: SIMsalabim's
     negative 'infinite' means nothing there (`ValueError`)."""
@@ -704,7 +711,7 @@ def device_parameters(
         bulk_trap_type=np.array([int(float(ly.raw.get("bulkTrapType", "0"))) for ly in layers]),
         bulk_trap_file=bulk_file, int_trap_file=int_file,
         surface=surface if any(float(setup.raw.get(k, "-1")) >= 0
-                               for k, f in zip(SURFACE_PARAMETERS, free * 2, strict=True)
+                               for k, f in zip(SURFACE_PARAMETERS, _at_free(free), strict=True)
                                if not f) else None,
         # A free end's work function only sets the potential's gauge: the adjacent layer's
         # Fermi level, as 'sfb'.
@@ -1084,7 +1091,7 @@ def device_arrays(structure: Structure, p: dict, xp=np) -> Device:
             "S": xp.stack(
                 [
                     xp.asarray(-1.0 if f else p.get(k, -1.0), dtype=float)
-                    for k, f in zip(SURFACE_PARAMETERS, st.free * 2, strict=True)
+                    for k, f in zip(SURFACE_PARAMETERS, _at_free(st.free), strict=True)
                 ]
             ),
             "a": xp.stack([a_L * mu_n[0], a_L * mu_p[0], a_R * mu_n[NP], a_R * mu_p[NP]]),
@@ -1146,7 +1153,7 @@ def device_arrays(structure: Structure, p: dict, xp=np) -> Device:
         cation_max=p["N_max_cation"][lid] if st.ion_sites else None,
         free=st.free,
         free_S=xp.stack([xp.where(f, xp.asarray(p[k], dtype=float), 0.0)
-                         for k, f in zip(SURFACE_PARAMETERS, st.free * 2, strict=True)])
+                         for k, f in zip(SURFACE_PARAMETERS, _at_free(st.free), strict=True)])
         if any(st.free) else None,
         statistics=st.statistics,
         auger_n=xp.where(interior, p["C_n_Auger"][lid], 0.0) if st.auger else None,

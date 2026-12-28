@@ -1364,8 +1364,9 @@ extern "C" __global__ void transients(Args A) {
 #endif
 #if NPAR
     if (L.stage == 4) {
+      // (a small step of densities still held says nothing: not then)
       if (tangents) ok = size < real(1e-2);  // else in FP64: the old tangents are gone
-      else if ((ok || size < real(NEAR)) && L.it < A.maxit) { L.tan = 1; L.s2 = L.s1; L.s1 = size; continue; }
+      else if ((ok || size < real(NEAR)) && L.it < A.maxit && !(L.hold > 0)) { L.tan = 1; L.s2 = L.s1; L.s1 = size; continue; }
       L.tan = 0;
     }
 #endif
@@ -1373,7 +1374,8 @@ extern "C" __global__ void transients(Args A) {
     // whose steps grow as Newton's become small; at the third time from a shorter first step
     if (L.k == 0 && !tangents) {
       const bool lost = !(fabs(step) < real(1e30)) || !(size < real(1e30)) || !(fabs(j3) < real(1e30));
-      if (L.slow < 3 && (lost || (!ok && !L.slow && L.it >= DIRECT))) { L.slow = -(L.slow + 1); continue; }
+      const int far = at.flags & OC ? 0 : (int)(fabs(wr * (real)at.V) * real(0.2));   // the steps to the voltage, 5 V_T each at most
+      if (L.slow < 3 && (lost || (!ok && !L.slow && L.it >= DIRECT + far))) { L.slow = -(L.slow + 1); continue; }
       if (L.hold > 0 && !poisson) {
         ok = false;
         L.hold = size > 2 ? L.hold : L.hold * fmax(size * real(0.5), real(0.05));

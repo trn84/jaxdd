@@ -107,7 +107,8 @@ that by the grid's error. All devices converge in FP32.
   extrapolated in the voltage. In light the first one starts from the open circuit; from the
   steady state with neutral traps at the voltage itself, 1 in 200 curves with dense charged traps
   fails.
-- A start that takes more than 30 Newton steps or loses its numbers begins anew with a pseudo time.
+- A start that takes more than 30 Newton steps, besides those that its voltage needs at 5 V_T each, or
+  loses its numbers begins anew with a pseudo time.
   Of 2048 devices drawn far apart (mobilities over four decades, transport layers over five, ions
   and traps over four) none fails, in FP32; without it 1 in 6 did.
 - What neutral traps take is in the Newton step of the voltage. Taken from the last iterate, 1 in 12

@@ -10,7 +10,7 @@ describes what exists.
 | [The model](model.md) | the device equations and their discretisation: grid, Poisson, Scharfetter–Gummel, interfaces, recombination, ions, the current, temperature laws |
 | [The solver](solver.md) | how a J-V curve is solved: the sequence of solves, the Newton step, the bordered system, the block sweep, convergence; flowcharts and pseudocode |
 | [Batching](batching.md) | the same solver over many devices: pytrees, `vmap`, loops without branches, the lockstep, compilation |
-| [Hardware](hardware.md) | CPU, NVIDIA GPUs, AMD MI50: how to run fast on each, why there is no fused kernel, and how to benchmark a machine |
+| [Hardware](hardware.md) | CPU, NVIDIA GPUs, AMD MI50: how to run fast on each, when to use the CUDA kernel and when the JAX solver, and how to benchmark a machine |
 | [Validation](validation.md) | the reference, the criteria, what the comparisons with SimSS show, the tests and scripts |
 | [Differences from SIMsalabim](differences.md) | where jaxdd's answer differs from SimSS's on purpose, why, and the switch that reproduces SimSS |
 

@@ -4,8 +4,8 @@
 every voltage. `transient.cu` takes devices through the steps of a transient, or along a J-V curve
 with charged traps and a series resistance; mobile ions move with the time or stay at a pre-bias.
 `impedance.cu` takes the steady states `transient.cu` finds to their response at each frequency.
-They answer one question: how many devices per second a card can do. jaxdd does not use them, and
-the JAX solver is their reference.
+jaxdd does not use them, and the JAX solver is their reference; when to use which is in
+[docs/hardware.md](../docs/hardware.md#the-cuda-kernel-and-when-the-jax-solver-is-the-better-choice).
 
 ```bash
 python cuda/bench.py                  # 98304 curves of 2048 devices, and the comparison with JAX
@@ -22,26 +22,28 @@ time (about 0.5 s), and `kernel.py` launches it through the driver's library by 
 
 ## Results
 
-400 points, 61 voltages, FP32 with an FP64 state. The A100 is the 40 GB version (SXM4), with the
-settings above (FP64: `--double --lanes 512 --iters 8`):
+400 points, 61 voltages, FP32 with an FP64 state. The A100s are of the type SXM4, with the settings
+above (FP64: `--double --lanes 512 --iters 8`):
 
-| Devices | A100, curves/s | RTX 4070 Ti SUPER, curves/s | Error of the current: median, most |
-|---|---|---|---|
-| `validation/bench.py` | 83 000 | 44 000 | 2e-8, 6e-6 |
-| those of them without ions | 111 000 | 60 000 | 2e-8, 5e-7 |
-| `validation/hard.py` | 59 000 | 17 000 | 1e-8, 4e-4 |
-| `validation/bench.py`, FP64 throughout | 29 000 | 1700 | 8e-9, 1e-7 |
-| the JAX solver, `validation/bench.py` | 2800 | 1020 | |
-| the JAX solver, `validation/hard.py`, batch 1024 | 810 | 440 | |
+| Devices | A100 80 GB, curves/s | A100 40 GB | RTX 4070 Ti SUPER | Error of the current: median, most |
+|---|---|---|---|---|
+| `validation/bench.py` | 98 000 | 83 000 | 44 000 | 2e-8, 6e-6 |
+| the same on two cards | 196 000 | | | |
+| those of them without ions | 117 000 | 111 000 | 60 000 | 2e-8, 5e-7 |
+| `validation/hard.py` | 65 000 | 59 000 | 17 000 | 1e-8, 4e-4 |
+| `validation/bench.py`, FP64 throughout | | 29 000 | 1700 | 8e-9, 1e-7 |
+| the JAX solver, `validation/bench.py` | 3300 | 2800 | 1020 | |
+| the JAX solver, `validation/hard.py`, batch 1024 | 880 | 810 | 440 | |
 
 The JAX solver's rates on the first set are at a large batch (16384 on the A100, 8192 on the RTX);
-at batch 1024 they are 1650 and 830. The error is against its strict solution, over the current's
+at batch 1024 they are 1770, 1650 and 830. The error is against its strict solution, over the current's
 scale (`J_scale + |J|`). Every voltage converges. Of 1024 hard devices, 23 are solved again in FP64
 and 9 have a voltage with an error above 1e-4, those looked at all above 1 V. In FP64 throughout
 the hard devices' errors are at most 4e-7, at 900 curves/s on the RTX.
 
 The rates are the kernels' and their launches'. With the compilation and the copies to and from
-the card it is 61 000 curves/s on the A100 (393 216 curves) and 27 000 on the RTX (98 304). Building
+the card it is 82 000 curves/s on the 80 GB card (393 216 curves), 143 000 on two of them, and 27 000
+on the RTX (98 304). Building
 the devices in Python (4 to 9 ms each) is in neither, and is far slower than solving them.
 
 What limits the rate differs. A grid point takes about 200 bytes per Newton step. On the RTX that
@@ -91,6 +93,19 @@ their sites or not. 400 points, on the RTX 4070 Ti SUPER:
 | `zimt_trapfiles_photo_light`, 3 charged levels, 2 at each interface, a photocurrent | 241 | 12 300 | 77 | 3e-5 of 250 A/m² |
 | `zimt_ions_fast_light`, anions and cations, a photocurrent | 241 | 4500 | 5 (batch 32) | 6e-5 of 260 A/m² |
 | the devices with charged levels, their J-V curve, series resistance | 29 | 56 500 | 329 | 8e-5 of 510 A/m² |
+
+On an A100 80 GB, 32 variants (`bench_transients.py 65536 32`), with the settings the kernel takes by
+itself, and with the fastest ones found (8 variants):
+
+| Input | One A100 | Two | Fastest settings, one | FP64 throughout, one |
+|---|---|---|---|---|
+| `zimt_tpv_light` | 30 700 | 61 000 | 40 400 (`lanes=256, regs=200, iters=32`) | 17 800 |
+| `zimt_trapfiles_photo_light` | 15 300 | 30 900 | 19 700 (`lanes=512, iters=32`) | 6500 |
+| `zimt_ions_fast_light` | 5700 | 11 400 | 7200 (`lanes=256, iters=32`) | 2400 |
+| the J-V curve | 90 400 | 180 000 | 112 000 (`lanes=512, iters=32`) | 38 100 |
+
+`iters=32` makes each launch four times as long as `iters=8`, which a card that also draws a desktop
+shows. FP64 costs 55 to 67 % of the rate there, on the RTX some 85 %.
 
 The interfaces' levels cost nothing that one could measure. The error is against jaxdd with the current taken
 from the fluxes (`currDiffInt = 1`), which is what the kernel does. The integral form differs from
@@ -192,6 +207,9 @@ frequencies from 0.01 Hz to 100 MHz, on the RTX 4070 Ti SUPER (`bench_transients
 | `zimt_trapfiles_photo_light`, charged levels, also at the interfaces | 29 000 | 37 000 | 348 | 7e-8, 2e-7 |
 | `zimt_ions_fast_light`, anions and cations | 8600 | 11 000 | 380 | 4e-8, 4e-7 |
 
+On an A100 80 GB it is 217 000, 176 000 and 38 000 spectra/s with the steady states, for the sweep is in
+FP64.
+
 - The voltage drives the right contact alone and no row between has a right-hand side. The current at
   the last interval is known once the elimination reaches it: one complex sweep per frequency, no
   way back, nothing kept per point.
@@ -224,6 +242,11 @@ In FP64 throughout no error of the two transients is above 2e-3. The JAX solver 
 10, 5 and 30 devices/s at the reference's batch of 16, and gains by larger ones. With 9 trap levels,
 200 points and 13 parameters it levels off at 46/s for a photovoltage of 137 steps, where the kernel
 makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
+
+An A100 80 GB gains little here: with `lanes=192` it makes 3400, 1440 and 14 200 devices/s, 710 with
+mobile ions (2700, 1100, 12 200 and 450 with the benchmark's variants and the kernel's own setting,
+twice that on two cards). In FP64 throughout it still makes 1490, 560 and 6560, where the RTX falls much
+further.
 
 - The Newton matrix is the residual's derivative in the state. The derivative in a parameter is the
   solution for one more right-hand side, which goes along in the two sweeps of a step's last
@@ -266,8 +289,9 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 `Cards()` (`kernel.py`) in place of `Gpu()` is all GPUs of the machine as one, for `solve` of both
 modules and `impedance`: each card gets devices in proportion to its streaming multiprocessors, those of
 any stretch spread over all cards, and a thread that solves them there, those left for FP64 too. The
-benchmarks take `--cards`. A kernel is compiled once for all. The results are the same bit by bit as on
-one card, tested with three instances of one GPU; with more than one GPU it has not run.
+benchmarks take `--cards`. A kernel is compiled once for all. On two A100s the results are the same bit
+by bit as on one, and the rate is twice that of one in the kernel, 1.75 times with the copies to and
+from the cards.
 
 ## What it does not do
 

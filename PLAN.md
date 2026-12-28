@@ -94,8 +94,14 @@ the lockstep is not known.
 Done when: a table of the possible gain of each on this case and on the benchmark devices, and a
 decision which to build.
 
+### 3.4 The CUDA kernel from prototype to solver
+
+`cuda/` ([docs/hardware.md](docs/hardware.md#the-cuda-kernel-and-when-the-jax-solver-is-the-better-choice)) has no tests in the suite and is not part of the
+package. First the tests: every kind of device, statistics, contact and derivative against the JAX
+solver, few devices each, skipped without an NVIDIA GPU. Then its place in the package. **Done when**
+the tests pass, a change that breaks the kernel fails one of them, and a solver is chosen by a
+keyword.
+
 ## 4 Not planned
 
-- **A fused CUDA kernel**: decided against for now; why, and when it comes back, is in
-  [docs/hardware.md](docs/hardware.md#why-there-is-no-fused-kernel).
 - **Two dimensions**: a project of its own ([docs/overview.md](docs/overview.md#what-the-speed-is-for)).

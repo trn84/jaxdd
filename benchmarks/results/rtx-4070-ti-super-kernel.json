@@ -1,0 +1,45 @@
+{
+ "label": "RTX 4070 Ti SUPER kernel",
+ "date": "2026-12-28",
+ "machine": {
+  "cpu": "AMD Ryzen 9 5950X 16-Core Processor",
+  "logical_cores": 32,
+  "memory_gb": 67.3,
+  "os": "Linux-6.17.0-22-generic-x86_64-with-glibc2.39",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+ },
+ "versions": {
+  "jaxdd": "49ec4ae27ca9",
+  "jax": "0.12.0.1",
+  "python": "3.13.11"
+ },
+ "workload": {
+  "cases": "validation/bench.py CASES, random traps, ions and doping",
+  "seed": 20261107,
+  "voltages": 61,
+  "run": "one J-V curve"
+ },
+ "results": [
+  {
+   "solver": "kernel",
+   "device": "gpu",
+   "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+   "gpus": 1,
+   "batch": 98304,
+   "runs": 589824,
+   "seconds": 14.328421324004012,
+   "runs_per_s": 41164.61867378816,
+   "kernel_only_runs_per_s": 46521.039832365095,
+   "first_batch_s": 2.4185160319975694,
+   "converged": 1.0,
+   "again_in_fp64": 0.0,
+   "steps_needed": 1.6886126408811475,
+   "options": {},
+   "against_jaxdd": {
+    "devices": 2048,
+    "median": 8.242329487079788e-08,
+    "max": 2.1515157092540207e-06
+   }
+  }
+ ]
+}

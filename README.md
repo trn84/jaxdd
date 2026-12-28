@@ -82,11 +82,11 @@ building devices in code, comparing with SimSS.
 
 <!-- benchmark:begin -->
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/speedup-dark.svg?v=3f952bce6f">
-  <img src="benchmarks/speedup-light.svg?v=ef00957afe" alt="J-V curves per second: SimSS and jaxdd on CPU cores, jaxdd on GPUs">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/speedup-dark.svg?v=27954e9c98">
+  <img src="benchmarks/speedup-light.svg?v=638fca521b" alt="J-V curves per second: SimSS and jaxdd on CPU cores, jaxdd and its CUDA kernel on GPUs">
 </picture>
 
-The same devices for every solver (`benchmarks/run.py`: the three committed SimSS cases, traps, ions and doping drawn at random), each measured with the current code. jaxdd computes in FP64: a data-centre GPU runs it at half its FP32 rate, a consumer card at 1/64, which is why a gaming GPU is barely faster than a desktop CPU here. jaxdd's curves agree with SimSS's to 1.5e-05 of the current scale on 48 of the devices. How to get the most out of each: [`docs/hardware.md`](docs/hardware.md).
+The same devices for every solver (`benchmarks/run.py`: the three committed SimSS cases, traps, ions and doping drawn at random), each measured with the current code. jaxdd computes in FP64: a data-centre GPU runs it at half its FP32 rate, a consumer card at 1/64, which is why a gaming GPU is barely faster than a desktop CPU here. The CUDA kernel (a prototype for NVIDIA GPUs, [`cuda/`](cuda/README.md)) computes in FP32 with its state in FP64; its rate has the copies to and from the card in it, and its currents are within 2.2e-06 of the current scale of jaxdd's on 2048 of the devices. jaxdd's curves agree with SimSS's to 1.5e-05 of the current scale on 48 of the devices. How to get the most out of each: [`docs/hardware.md`](docs/hardware.md).
 
 | Solver | Hardware | Curves per second | × SimSS |
 |---|---|---|---|
@@ -95,6 +95,9 @@ The same devices for every solver (`benchmarks/run.py`: the three committed SimS
 | jaxdd | GeForce RTX 4070 Ti SUPER, batch 16384, FP64 at 1/64 of FP32 | 1,024 | 22 |
 | jaxdd | A100-SXM4-80GB, batch 16384, FP64 at 1/2 of FP32 | 3,289 | 72 |
 | jaxdd | 2× A100-SXM4-80GB, batch 16384 per GPU, FP64 at 1/2 of FP32 | 6,496 | 142 |
+| jaxdd's CUDA kernel | GeForce RTX 4070 Ti SUPER, batch 98304, FP32 with an FP64 state | 41,165 | 902 |
+| jaxdd's CUDA kernel | A100-SXM4-80GB, batch 393216, FP32 with an FP64 state | 77,900 | 1,707 |
+| jaxdd's CUDA kernel | 2× A100-SXM4-80GB, batch 393216 per GPU, FP32 with an FP64 state | 136,055 | 2,980 |
 <!-- benchmark:end -->
 
 **Measure a machine** (each part runs where the machine has it, the same devices for every

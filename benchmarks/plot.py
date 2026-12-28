@@ -116,7 +116,7 @@ def figure(entries: list[tuple[str, dict, dict]], theme: str, path: Path) -> Non
                          "font.sans-serif": ["Segoe UI", "Helvetica", "Arial", "DejaVu Sans"],
                          "font.size": 10, "svg.fonttype": "none",
                          "svg.hashsalt": "jaxdd"})  # the same SVG from the same data  # fmt: skip
-    fig, ax = plt.subplots(figsize=(8.0, 0.7 + 0.75 * len(entries)), dpi=100)
+    fig, ax = plt.subplots(figsize=(9.0, 0.7 + 0.75 * len(entries)), dpi=100)
     fig.patch.set_facecolor(t["surface"])
     ax.set_facecolor(t["surface"])
     ref_rate = entries[0][2]["runs_per_s"]

@@ -1,0 +1,49 @@
+{
+ "label": "A100-SXM4-80GB kernel",
+ "date": "2026-12-28",
+ "machine": {
+  "cpu": "AMD EPYC 7513 32-Core Processor",
+  "logical_cores": 128,
+  "memory_gb": 540.6,
+  "os": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
+  "gpu": "NVIDIA A100-SXM4-80GB"
+ },
+ "versions": {
+  "jaxdd": "49ec4ae27ca9",
+  "jax": "0.12.0.1",
+  "python": "3.13.18"
+ },
+ "workload": {
+  "cases": "validation/bench.py CASES, random traps, ions and doping",
+  "seed": 20261107,
+  "voltages": 61,
+  "run": "one J-V curve"
+ },
+ "results": [
+  {
+   "solver": "kernel",
+   "device": "gpu",
+   "gpu": "NVIDIA A100-SXM4-80GB",
+   "gpus": 1,
+   "batch": 393216,
+   "runs": 1572864,
+   "seconds": 20.190707124000255,
+   "runs_per_s": 77900.39201402564,
+   "kernel_only_runs_per_s": 97227.00445800957,
+   "first_batch_s": 5.0968638340000325,
+   "converged": 1.0,
+   "again_in_fp64": 0.0,
+   "steps_needed": 1.6886126408811475,
+   "options": {
+    "lanes": 384,
+    "regs": 168,
+    "iters": 32
+   },
+   "against_jaxdd": {
+    "devices": 2048,
+    "median": 8.242329487079788e-08,
+    "max": 2.1515157092540207e-06
+   }
+  }
+ ]
+}

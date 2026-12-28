@@ -149,8 +149,9 @@ None of these is planned work. Each says how much speed it needs.
    need the computed optics, with a profile from a file only the electrical parameters.
 5. **Drift-diffusion inside a larger simulation.** One solve per simulated measurement, for
    example in a digital twin of a laboratory that ages and measures many cells; mostly
-   transients, which cost 10–100× a steady-state curve. This is the one use that would need a
-   faster solver ([hardware.md](hardware.md#why-there-is-no-fused-kernel)).
+   transients, which cost 10–100× a steady-state curve. This use needs a
+   faster solver, as the CUDA kernel is
+   ([hardware.md](hardware.md#the-cuda-kernel-and-when-the-jax-solver-is-the-better-choice)).
 6. **Interactive tools.** A slider and its curve: about 50 ms per curve on one CPU core is
    enough; the GPU pays when each update needs many curves (a fit, an uncertainty band).
 7. **Two dimensions (a project of its own).** Grain boundaries, pinholes, patterned contacts,

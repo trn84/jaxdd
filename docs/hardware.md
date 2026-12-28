@@ -159,36 +159,29 @@ so a session that ends keeps what is done.
 In the container all tests pass on an A100-SXM4-40GB; a Newton step of 16384 devices is 20 ms
 there, 9 of it the assembly and 7 the block sweep's kernel.
 
-### Why there is no fused kernel
+### The CUDA kernel, and when the JAX solver is the better choice
 
-The fastest the A100 could go would be the whole Newton step in one hand-written CUDA kernel
-through the XLA FFI: one thread per device, the blocks assembled in registers where the sweep
-uses them, beside the JAX solver as its reference and fallback (implicit differentiation needs
-no adjoint of it, [solver.md](solver.md)). From the A100's bandwidth it would run an estimated
-10⁴–3·10⁴ curves/s, 4–10× today's (uncertain by 3×), and devices would wait for each other per
-warp of 32 instead of per batch (on the 250 nm ion grid the batch pays 4.59 Newton steps per
-voltage where 2.76 are needed). It is not built:
+[`cuda/`](../cuda/README.md) holds a second solver, a prototype beside the package: J-V curves,
+transients and impedances in CUDA kernels of its own, one device per thread, with the derivatives in the
+device's parameters. It has the device physics of the JAX solver and is ten to a hundred times and more
+as fast, on a consumer card most of all: its matrix is in FP32, its state in FP64. It is meant for fits
+and parameter studies of thousands of devices and more on NVIDIA GPUs. The JAX solver stays the default
+and the reference:
 
-- **No planned use needs it.** Of the uses in [overview.md](overview.md#what-the-speed-is-for)
-  only drift-diffusion inside a larger simulation would.
-- **The transients with ions are not its case.** With the 5×5 sweep kernel a Newton step with
-  ions is 2.4× a 3×3 one, close to the ratio of their blocks' entries (25/9); what is left is the
-  memory traffic every workload shares.
-- **Its cost.** The solver's core written twice (800–1200 lines of CUDA, the Jacobian by hand),
-  and compiled wheels per CUDA (and ROCm) version where jaxdd is one pure-Python wheel. Consumer
-  cards would gain little: their FP64 rate is the limit.
+| | JAX solver | CUDA kernel |
+|---|---|---|
+| Hardware | CPUs, NVIDIA GPUs, AMD MI50 | NVIDIA GPUs alone |
+| Checked against | SIMsalabim (SimSS, ZimT) and textbook laws, by the test suite | the JAX solver, by its benchmarks; no tests in the suite |
+| Precision | FP64 | FP32 with an FP64 state. The current of a J-V curve is within some 1e-6 of its scale; single derivatives are off by up to a few percent (`cuda/README.md` names them), and a fit cannot converge as finely. In FP64 throughout (`real="double"`) it has neither limit, at a third to a half of the rate on an A100 and a small part of it on a consumer card |
+| Derivatives | through any computation around the solver, in the light and the voltage of single steps too | in parameters of the device that are named beforehand |
+| Output | also the profiles at every step, and ZimT's columns | voltage, current, emission, impedance, and the state after the last step |
+| SimSS to the letter | its Bernoulli series, its integration of Braun's rate, its grid points | none of these; its own Bernoulli function, Braun's integral exact |
+| A few devices | as convenient as any Python function | gains little: a card is full from some ten thousand devices on |
 
-It would be worth it for an application that needs 10⁴ curves/s or more, or transients inside
-another simulation; its first measurement then the Newton step without ions as one kernel against
-the JAX step, on the A100. Two cheaper steps come first, each to be measured on the A100:
-
-1. **The blocks' structural zeros.** 24 of their 36 entries per grid point are non-zero (`A` and
-   `C` 5 of 9 each, the right-hand sides 5 of 9). A sweep kernel that reads only those, as
-   separate arrays, saves a third of the blocks' traffic; the assembly is 9.1 of the 20 ms of a
-   Newton step at 16 384 devices.
-2. **The assembly inside the Pallas sweep kernel**: the blocks never in memory, the residual the
-   JAX one traced into the kernel (its derivatives by `jax.jvp`, if Pallas lowers them), no
-   compiled wheels.
+So: the JAX solver for single devices, for comparisons with SIMsalabim, for profiles, for derivatives
+through a larger computation, and wherever a result of the kernel is to be checked; the kernel where the
+number of devices decides. What the kernel costs is the second implementation: new physics has to be
+written twice, in Python and in about 3400 lines of CUDA, and compared.
 
 ## AMD Instinct MI50 (gfx906)
 

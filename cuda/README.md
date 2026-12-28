@@ -76,19 +76,20 @@ voltage, is solved again in FP64. This does not catch every error (the 9 devices
 ## Transients, and J-V curves with charged traps
 
 `transient.py` solves `jaxdd.solve_transient`'s steps: at a given voltage, with a series resistance
-and a shunt, and at the open circuit; any number of trap levels in the bulk, neutral or charged,
-whose occupation follows in time; mobile anions, cations or both, alike or not, in one region or
+and a shunt, and at the open circuit; any number of trap levels in the bulk and at the interfaces,
+neutral or charged, whose occupation follows in time; contacts with a finite surface recombination,
+for extraction alone or in both directions; mobile anions, cations or both, alike or not, in one region or
 several, also up to a contact. 400 points, on the RTX 4070 Ti
 SUPER:
 
 | Input, 256 variants | Steps | Kernel, devices/s | JAX solver, batch 256 | Error at most |
 |---|---|---|---|---|
 | `zimt_tpv_light`, a photovoltage | 151 | 21 500 | 159 | 6e-7 V |
-| `zimt_trapfiles_photo_light`, 3 charged levels, a photocurrent | 241 | 12 300 | 77 | 3e-5 of 250 A/m² |
+| `zimt_trapfiles_photo_light`, 3 charged levels, 2 at each interface, a photocurrent | 241 | 12 300 | 77 | 3e-5 of 250 A/m² |
 | `zimt_ions_fast_light`, anions and cations, a photocurrent | 241 | 4500 | 5 (batch 32) | 6e-5 of 260 A/m² |
-| the devices with charged levels, their J-V curve, series resistance | 29 | 57 900 | 329 | 4e-5 of 470 A/m² |
+| the devices with charged levels, their J-V curve, series resistance | 29 | 56 500 | 329 | 8e-5 of 510 A/m² |
 
-The second input is without its interface traps. The error is against jaxdd with the current taken
+The interfaces' levels cost nothing that one could measure. The error is against jaxdd with the current taken
 from the fluxes (`currDiffInt = 1`), which is what the kernel does. The integral form differs from
 that by the grid's error. All devices converge in FP32.
 
@@ -111,6 +112,15 @@ that by the grid's error. All devices converge in FP32.
 - An ion's row is the sum of the rows from its region's start, in FP64: what all points up to there
   have gained is the flux beyond, and the last row holds the number. `program(..., frozen=...)`
   marks steps that hold the ions where they are (`fixIons`), after one at the pre-bias.
+- An interface's levels couple its two points: the rows of these two points alone have full blocks.
+  Of 512 devices with 1e12 to 1e17 such traps per m² of any kind none fails.
+- A finite surface recombination is a factor on the contact's flux, `S/(g·B + S)`: no new unknown, and
+  no difference of nearly equal currents. The JAX solver loses 5e-3 A/m² there in FP64, at a contact
+  that blocks (`S` = 3e-4 m/s, 2e24 electrons per m³ in front of it).
+- With `S` for extraction alone (the default) which way a contact acts is chosen near the solution, as
+  in the JAX solver. With four such velocities drawn between 1e-4 and 1e5 m/s, 1 in 5 photovoltages
+  and 1 in 35 J-V curves have a step without a solution that agrees with its choice; the JAX solver
+  does not converge for most of them either. In both directions (`surface="robin"`) 1 in 60 fails.
 - A device is solved again in FP64 where a step does not converge or the current differs by more
   than 1e-4 of its scale along the device.
 
@@ -155,9 +165,9 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 
 ## What it does not do
 
-Refused with an error by both kernels: other statistics than Boltzmann's, interface traps, finite
-surface recombination, free surfaces, field-dependent mobility and generation, Auger, ions bounded
-by their sites. `curve.cu`, the faster one for J-V curves with alike anions and cations, has no
-charged traps, trap levels, several ion regions, ions up to a contact, series resistance
+Refused with an error by both kernels: other statistics than Boltzmann's, free surfaces,
+field-dependent mobility and generation, Auger, ions bounded by their sites. `curve.cu`, the faster
+one for J-V curves with alike anions and cations, has no charged traps, trap levels, interface traps,
+finite surface recombination, several ion regions, ions up to a contact, series resistance
 (`external_voltages` gives its curves' from the currents) or derivatives: `transient.cu` has. Neither
 runs on several GPUs.

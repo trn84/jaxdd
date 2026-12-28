@@ -20,25 +20,31 @@ REGION = np.dtype([("lc", "f8")] + [(k, "f4") for k in ("cref", "tot", "wl", "wr
                   + [(k, "i4") for k in ("first", "last", "contact")])  # fmt: skip
 #: The start's first pseudo-time steps are as long as the ions take across their region, over REST.
 REST = 1.0
+#: A trap level at an interface, with the densities of both its points (`ILevel` in the kernel)
+ILEVEL = np.dtype([("cn", "f4"), ("cp", "f4"), ("e", "f4", 2), ("c", "f4", 2), ("nt", "f4"),
+                   ("charged", "f4")])  # fmt: skip
 LEVEL = np.dtype([(k, "f4") for k in ("cn", "cp", "cn0", "cp0", "nt", "charged")])
 DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR", "wl", "wr", "gp",
                                     "R", "Gsh")]
                + [(k, "f4") for k in ("vol", "jn", "floor", "jscale")]
+               + [("S", "f4", 4), ("both", "f4"), ("pad", "f4")]
                + [("first", "i4"), ("count", "i4")])  # fmt: skip
 #: The derivatives in one parameter; `_r`: relative to the field itself
 DSEG = np.dtype([(k, "f4") for k in ("on", "op", "mun_r", "mup_r", "eps_r", "kd", "ni2", "dop")])
 DSEG_IONS = np.dtype([*((k, "f4") for k in DSEG.names), ("mu0_r", "f4"), ("mu1_r", "f4")])
 DLEVEL = np.dtype([(k, "f4") for k in ("cn", "cp", "cn0", "cp0", "nt")])
 DDEV = np.dtype([(k, "f4") for k in ("v0", "vL", "lnL", "lpL", "lnR", "lpR", "R", "Gsh", "vol_r",
-                                     "jn_r")])  # fmt: skip
+                                     "jn_r")] + [("S_r", "f4", 4)])  # fmt: skip
+DILEVEL = np.dtype([(k, ILEVEL[k]) for k in ("cn", "cp", "e", "c", "nt")])
 STEP = np.dtype([("t", "f8"), ("V", "f8"), ("G", "f4"), ("flags", "i4")])
 OC, RELATIVE, JUMP, FROZEN = 1, 2, 4, 8
 
 
 class Args(C.Structure):
     _fields_ = [(k, C.c_uint64) for k in ("pts", "lanes", "dev", "seg", "lev", "h", "G", "step",
-                                          "V", "J", "its", "queue", "steps", "reg", "dreg", "ddev",
-                                          "dseg", "dlev", "dG", "dlane", "dV", "dJ")] + [
+                                          "V", "J", "its", "queue", "steps", "reg", "dreg", "ilev",
+                                          "ipt", "dilev", "ddev", "dseg", "dlev", "dG", "dlane",
+                                          "dV", "dJ")] + [
         (k, C.c_int) for k in ("ndev", "iters", "maxit", "pad")]  # fmt: skip
 
 
@@ -50,11 +56,13 @@ class Layout(NamedTuple):
     used: np.ndarray
     moves: dict
     ions: tuple = ()  # `_regions` at each run's last point, the regions, their ends
+    edges: np.ndarray = np.zeros(0, int)  # `_interfaces`
 
 
-def _fields(b: dict, xp=np, regions=()) -> tuple[dict, dict, dict, dict]:
+def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, dict]:
     """`prepare`'s batch in the kernel's units, FP64: by point (devices x points), by level
-    (devices x points x levels), by device, by interval and point. `xp`: NumPy or `jax.numpy`."""
+    (devices x points x levels), by device, by interval and point. `xp`: NumPy or `jax.numpy`.
+    `edges`: `_interfaces`, devices x interfaces."""
 
     def g(*keys):
         v = b
@@ -100,11 +108,52 @@ def _fields(b: dict, xp=np, regions=()) -> tuple[dict, dict, dict, dict]:
            "jn": -g("left_elec") * Q * MU0 * vt * N0 / L[:, 0],
            "floor": g("s", "n_floor")[:, 0] / N0,
            "jscale": g("J_scale") * L[:, 0] / (Q * MU0 * vt * N0)}  # fmt: skip
+    dev["S"], dev["both"] = -xp.ones((n, 4)), xp.zeros(n)
+    if "ct" in b["s"]:  # finite surface recombination
+        S = g("s", "ct", "S")
+        dev["S"] = xp.where(S >= 0, S * L / (Vt * MU0), -1.0)
+        dev["both"] = xp.where(g("s", "ct", "both") > 0, 1.0, 0.0)
+    if edges is not None and edges.shape[1]:
+        dev |= _interface_fields(b, xp, edges)
     if len(regions):
         dev |= _region_fields(b, xp, regions)
         for place, kind in enumerate(sorted({kind for kind, _ in regions})):
             seg[f"mu{place}"] = g(("mu_a", "mu_c")[kind]) / MU0
     return seg, lev, dev, {"h": g("h"), "G": g("G") / N0}
+
+
+def _interface_fields(b: dict, xp, edges) -> dict:
+    """The interfaces' levels (devices x interfaces x levels), `int_` before `ILEVEL`'s names."""
+    ti = {k: xp.asarray(v, dtype=float) for k, v in b["s"]["ti"].items()}
+    levels = ti["Nt"].shape[2] if ti["Nt"].ndim == 3 else 1
+
+    def at(k):
+        v = ti[k] if ti[k].ndim == 3 else ti[k][..., None]
+        v = xp.take_along_axis(v, xp.maximum(xp.asarray(edges), 0)[..., None], 1)
+        return xp.broadcast_to(v, (*edges.shape, levels))
+
+    Cn, Cp = at("Cn"), at("Cp")
+    return {"int_cn": Cn * N0, "int_cp": Cp * N0,
+            "int_e": xp.stack([Cn * at("nt0_lo"), Cn * at("nt0_hi")], -1),
+            "int_c": xp.stack([Cp * at("pt0_lo"), Cp * at("pt0_hi")], -1),
+            "int_nt": xp.where(xp.asarray(edges)[..., None] >= 0, at("Nt") * at("iw"), 0.0) / N0,
+            "int_charged": xp.where(at("charge") > 0, xp.where(at("cwe") > 0, 1.0, -1.0), 0.0),
+            }  # fmt: skip
+
+
+def _interfaces(b: dict) -> np.ndarray:
+    """The intervals (by their left point) of each device's interfaces with traps, -1 where it has
+    fewer than another (devices x interfaces)."""
+    n = len(np.asarray(b["x"]))
+    if "ti" not in b["s"]:
+        return np.zeros((n, 0), int)
+    on = np.asarray(b["s"]["ti"]["Nt"], dtype=float).reshape(n, np.shape(b["x"])[1] - 1, -1)
+    on = (on > 0).any(2)
+    out = np.full((n, on.sum(1).max()), -1)
+    for d in range(n):
+        here = np.flatnonzero(on[d])
+        out[d, : len(here)] = here
+    return out
 
 
 def _region_fields(b: dict, xp, regions) -> dict:
@@ -140,21 +189,24 @@ def compact(b: dict, tangents: list[dict] = ()) -> dict:
 def layout(b: dict, tangents: list[dict] = ()) -> Layout:
     """The layout for `in_jax`, from some devices of the structure (`compact`'s arguments), whose
     runs of equal material must be the same."""
-    c, last, used, ions = _compact(b, tangents)
+    c, last, used, ions, edges = _compact(b, tangents)
     if np.any(last != last[0]):
         raise ValueError("devices of several structures: their layers end at different points")
     if ions and any(np.any(v != v[0]) for v in (ions[0], ions[2])):
         raise ValueError("devices of several structures: their ions differ in their regions")
-    return Layout(last[0], used, _moves(c), ions)
+    if np.any(edges != edges[0]):
+        raise ValueError("devices of several structures: their interfaces differ")
+    return Layout(last[0], used, _moves(c), ions, edges[0])
 
 
-def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple]:
-    if extra := set(b["s"]) - KNOWN - {"tq", "tcwe"}:
+def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np.ndarray]:
+    if extra := set(b["s"]) - KNOWN - {"tq", "tcwe", "ti", "ct"}:
         raise ValueError(f"not in the prototype: {sorted(extra)}")
     if np.any(np.asarray(b["free"], dtype=float) > 0):
         raise ValueError("not in the prototype: free ends")
     where, regions, ends = _regions(b)
-    fseg, flev, fdev, points = _fields(b, np, regions)
+    edges = _interfaces(b)
+    fseg, flev, fdev, points = _fields(b, np, regions, edges)
     n, P = fseg["on"].shape
     if len(regions):
         fseg["ion"] = where
@@ -162,6 +214,9 @@ def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple]:
     every = [v.astype(SEG[k] if k in SEG.names else "f4") for k, v in fseg.items()]
     every += [v[:, :, k].astype("f4") for v in flev.values() for k in np.flatnonzero(used)]
     new = np.any([v[:, 1:] != v[:, :-1] for v in every], axis=0)  # a run ends before each change
+    for column in edges.T:  # ... and at an interface with traps
+        here = np.flatnonzero(column >= 0)
+        new[here, column[here]] = True
     last = np.full((n, new.sum(1).max() + 1), P - 1)  # each run's last point
     for d in range(n):
         stop = np.flatnonzero(new[d])
@@ -170,10 +225,10 @@ def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple]:
     seg = {k: v[rows, last] for k, v in fseg.items()}
     lev = {k: v[rows, last][:, :, used] for k, v in flev.items()}
     ions = (seg.pop("ion"), regions, ends) if len(regions) else ()
-    c = _packed(seg, lev, fdev, points, last, ions)
+    c = _packed(seg, lev, fdev, points, last, ions, edges)
     if len(tangents):
-        c.update(_tangents(b, tangents, used, last, c))
-    return c, last, used, ions
+        c.update(_tangents(b, tangents, used, last, c, edges))
+    return c, last, used, ions, edges
 
 
 def _regions(b: dict) -> tuple[np.ndarray, list, np.ndarray]:
@@ -205,26 +260,35 @@ def _regions(b: dict) -> tuple[np.ndarray, list, np.ndarray]:
     return where, regions, ends
 
 
-def _packed(seg: dict, lev: dict, dev: dict, points: dict, last, ions=()) -> dict:
+def _packed(seg: dict, lev: dict, dev: dict, points: dict, last, ions=(), edges=None) -> dict:
     """`_fields`' values at each run's last point as the kernel's records."""
     n, runs = seg["on"].shape
     c = {"seg": np.zeros((n, runs), SEG_IONS if ions else SEG),
          "lev": np.zeros(lev["nt"].shape, LEVEL),
          "dev": np.zeros(n, DEV), "h": np.asarray(points["h"], "f4"),
          "G": np.asarray(points["G"], "f4")}  # fmt: skip
-    of_regions = {k[4:]: v for k, v in dev.items() if k.startswith("reg_")}
-    dev = {k: v for k, v in dev.items() if not k.startswith("reg_")}
+    of_regions, of_levels = ({k[4:]: v for k, v in dev.items() if k.startswith(start)}
+                             for start in ("reg_", "int_"))  # fmt: skip
+    dev = {k: v for k, v in dev.items() if not k.startswith(("reg_", "int_"))}
     if ions:
         c["seg"]["ion"], regions, ends = ions
         c["reg"] = np.zeros((n, len(regions)), REGION)
         c["kinds"] = np.repeat(sum({1 << kind for kind, _ in regions}), n)
         for j, k in enumerate(("first", "last", "contact")):
             c["reg"][k] = ends[..., j]
-    for name, values in (("seg", seg), ("lev", lev), ("dev", dev), ("reg", of_regions)):
+    if of_levels:
+        c["ilev"] = np.zeros(of_levels["nt"].shape, ILEVEL)
+        for k, column in enumerate(np.broadcast_to(edges, (n, np.shape(edges)[-1])).T):
+            here = (column[:, None] == np.broadcast_to(last, (n, runs))) & (column[:, None] >= 0)
+            c["seg"]["ion"] |= np.where(here, k + 1 << 16, 0)
+    for name, values in (("seg", seg), ("lev", lev), ("dev", dev), ("reg", of_regions),
+                         ("ilev", of_levels)):  # fmt: skip
         for k, v in values.items():
             c[name][k] = v
     c["seg"]["end"] = last
     c["lev"][~(lev["nt"] > 0)] = np.zeros((), LEVEL)
+    if of_levels:
+        c["ilev"][~(of_levels["nt"] > 0)] = np.zeros((), ILEVEL)
     return c
 
 
@@ -242,6 +306,12 @@ def _packed_tangents(seg: dict, lev: dict, dev: dict, dG, gen, c: dict) -> dict:
             if k.endswith("_r"):  # 0 where there is nothing to move
                 v = np.divide(v, own[:, None], out=np.zeros(v.shape), where=own[:, None] != 0)
             out[f"d{name}"][k] = v
+    if "ilev" in c:
+        on = c["ilev"]["nt"][:, None] > 0
+        out["dilev"] = np.zeros((n, m, *c["ilev"].shape[1:]), DILEVEL)
+        for k in DILEVEL.names:
+            v = dev[f"int_{k}"]
+            out["dilev"][k] = np.where(on.reshape(*on.shape, *[1] * (v.ndim - on.ndim)), v, 0)
     if "reg" in c:
         out["dreg"] = (dev["reg_cref"] / c["reg"]["cref"][:, None]).astype("f4")
     for k in DLEVEL.names:
@@ -249,7 +319,7 @@ def _packed_tangents(seg: dict, lev: dict, dev: dict, dG, gen, c: dict) -> dict:
     return out
 
 
-def _tangents(b: dict, tangents: list[dict], used, last, c: dict) -> dict:
+def _tangents(b: dict, tangents: list[dict], used, last, c: dict, edges) -> dict:
     """The derivatives of `compact`'s arrays by a central difference of `_fields` in FP64 (to about
     1e-10)."""
 
@@ -260,7 +330,7 @@ def _tangents(b: dict, tangents: list[dict], used, last, c: dict) -> dict:
 
     rows, h, all_of = np.arange(len(last))[:, None], 1e-5, []
     for d in tangents:
-        up, down = (_fields(moved(b, d, s), np, _regions(b)[1]) for s in (h, -h))
+        up, down = (_fields(moved(b, d, s), np, _regions(b)[1], edges) for s in (h, -h))
         seg, lev, dev, points = ({k: (u[k] - v[k]) / (2 * h) for k in u}
                                  for u, v in zip(up, down, strict=True))  # fmt: skip
         if np.any(points["h"]) or np.any(lev["charged"]) or np.any(dev["dv"]):
@@ -284,7 +354,8 @@ def in_jax(b: dict, shape: Layout) -> tuple[dict, dict, dict, dict]:
     differentiated (`jax.jvp`); `from_jax` makes the kernel's arrays of them."""
     import jax.numpy as jnp
 
-    seg, lev, dev, points = _fields(b, jnp, shape.ions[1] if shape.ions else ())
+    edges = np.broadcast_to(shape.edges, (np.shape(b["x"])[0], len(shape.edges)))
+    seg, lev, dev, points = _fields(b, jnp, shape.ions[1] if shape.ions else (), edges)
     used = np.flatnonzero(shape.used)
     return ({k: v[:, shape.last] for k, v in seg.items()},
             {k: v[:, shape.last][:, :, used] for k, v in lev.items()}, dev, points)  # fmt: skip
@@ -299,7 +370,8 @@ def from_jax(values, shape: Layout, derivatives=None) -> dict:
         return {k: np.asarray(v) for k, v in tree.items()}
 
     c = _packed(*(host(v) for v in values), shape.last,
-                shape.ions and (shape.ions[0][0], shape.ions[1], shape.ions[2][0]))  # fmt: skip
+                shape.ions and (shape.ions[0][0], shape.ions[1], shape.ions[2][0]),
+                shape.edges)  # fmt: skip
     if derivatives is not None:
         m = shape.moves["NPAR"]
         gen = np.array([shape.moves["P_GEN"] >> a & 1 for a in range(m)], bool)
@@ -383,6 +455,8 @@ def _moves(c: dict) -> dict:
     if "dreg" in c:
         p["P_ION"] = sum(1 << int(a) for a in np.flatnonzero(c["dreg"].any((0, 2))))
         p["P_MUI"] = bits(seg, "mu0_r", "mu1_r")
+    if "dilev" in c:
+        p["P_INT"] = bits(c["dilev"], *DILEVEL.names)
     p["P_FLUX"] = p["P_BAND"] | bits(seg, "mun_r", "mup_r")
     return {"NPAR": seg.shape[1], **p}
 
@@ -410,12 +484,14 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
     steady = not steps["t"].any()
     kinds, regions = (int(c["kinds"][0]), c["reg"].shape[1]) if "reg" in c else (0, 0)
     species = kinds.bit_count()
+    interfaces, ilevels = c["ilev"].shape[1:] if "ilev" in c else (0, 0)
     lanes, iters = lanes or ((192 if steady else 128) if m else 256), iters or (4 if m else 8)
     fn = gpu.function("transients", (
         f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DNSEG={c['seg'].shape[1]}",
         f"-DNLEV={NLEV}", f"-DREAL={real}", f"-DPOISSON_TOL={poisson_tol}", f"-DPACK={int(pack)}",
         f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}",
         f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
+        f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DSURF={int((c['dev']['S'] >= 0).any())}",
         f"-DEASE={ease}", f"-DEASY={easy}",
         f"-DDIRECT={direct}", f"-DHOLD={hold}", f"-DNEAR={near}", f"-DWAIT={wait}",
         *(f"-D{k}={v}" + "u" * k.startswith("P_") for k, v in own.items()),
@@ -427,11 +503,10 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
     of_ion = 8 + size * (2 + 7 + species)
     point = 32 * (24 + 3 * size + 8 + 5 * three + NLEV * size + species * of_ion
                   + (species > 0) * regions * (3 + species) * size
-                
                   + (m > 0) * size * ((9 + 3 * species) * m + NLEV * (2 + m)))  # fmt: skip
     lanes = min(lanes * gpu.sms, -(-n // block) * block)
     lane = np.zeros(lanes, np.dtype([
-        ("d", "f8", 6), ("f", f"f{size}", 6), ("i", "i4", 7), ("hold", f"f{size}"),
+        ("d", "f8", 6), ("f", f"f{size}", 6), ("i", "i4", 8), ("hold", f"f{size}"),
         ("dil", f"f{size}", regions)], align=True))  # fmt: skip
     lane["i"][:, 0] = -1
     dev = c["dev"].copy()
@@ -446,8 +521,12 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
                  queue=gpu.put(np.zeros(1, "u4")), steps=gpu.put(np.zeros(2, "u4")))  # fmt: skip
         if species:
             p["reg"] = gpu.put(c["reg"])
+        if interfaces:
+            p["ilev"] = gpu.put(c["ilev"])
+            p["ipt"] = gpu.alloc(lanes * interfaces * size * ilevels * (1 + (m > 0) * (4 + m)))
         if m:
-            p.update({k: gpu.put(c[k]) for k in ("ddev", "dseg", "dlev", "dreg") if k in c})
+            p.update({k: gpu.put(c[k]) for k in ("ddev", "dseg", "dlev", "dreg", "dilev")
+                      if k in c and c[k].size})  # fmt: skip
             p.update(dG=gpu.put(c["dG"] if c["dG"].size else np.zeros(1, "f4")),
                      dlane=gpu.alloc(lanes * 2 * m * 8),
                      dV=gpu.put(np.zeros((len(steps), m), "f4")),

@@ -5,12 +5,12 @@
 
 Some of the committed ZimT inputs, their devices drawn as `validation/transient_bench.py` draws
 them: the photovoltage after a pulse at the open circuit (`zimt_tpv_light`) and a light pulse on a
-device whose traps are several charged levels (`zimt_trapfiles_photo_light`, without its interface
-traps, which the kernel does not have). The case `steady` is the J-V curves of the latter's
-devices in light, with a series resistance, at external voltages: steps at t = 0. Mobile ions are in
-`zimt_ions_fast_light`, a light pulse. `--case` takes one of them, or another input. The reference
-takes the current from the fluxes (`currDiffInt = 1`), as the kernel does; the integral form's
-differs by the grid's error.
+device whose traps are several charged levels, in the bulk and at both interfaces
+(`zimt_trapfiles_photo_light`). The case `steady` is the J-V curves of the latter's devices in
+light, with a series resistance, at external voltages: steps at t = 0. Mobile ions are in
+`zimt_ions_fast_light`, a light pulse. `--case` takes one of them, or another input. The
+reference takes the current from the fluxes (`currDiffInt = 1`), as the kernel does; the integral
+form's differs by the grid's error.
 """
 
 import argparse
@@ -146,8 +146,6 @@ def main() -> None:
     for case in a.case or CASES:
         steady = case == "steady"
         setups = variant_setups(CASES[1] if steady else case, a.distinct)
-        for layer in (y for s in setups for y in s.layers):
-            layer.raw.update(N_t_int="0", intTrapFile="none")
         tvg = curve(setups) if steady else read_tvg(setups[0])
         tvg = dataclasses.replace(tvg, track=np.zeros(len(tvg.t), int))
         if a.derivatives:

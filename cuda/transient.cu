@@ -30,6 +30,9 @@
 // by the trapezoid rule stays that of the control volumes (as jaxdd does): one more unknown per region,
 // for which the elimination takes one more right-hand side.
 //
+// An interface's levels (NIF interfaces, NILEV levels) take from both its points: there alone the rows
+// have full blocks. With SURF contacts have finite recombination velocities, a factor on their fluxes.
+//
 // With NPAR > 0 also the derivatives of V and J in NPAR parameters, forward through the steps. The
 // Newton matrix is the residual's derivative in the state, so a step's tangents solve
 // dR/dx x' = -(dR/dp + dR/dx_old x_old'): one more right-hand side per parameter in the same two
@@ -42,7 +45,7 @@
 // parameter); the rest costs nothing.
 //
 // Compiled with NP, NSEG, NLEV (trap levels), ION_A and ION_C (1: mobile anions, cations), NREG (their
-// regions), REAL, POISSON_TOL, STOP, SPREAD, PACK, STEADY (1: no step has a time); DIRECT and HOLD (the
+// regions), NIF, NILEV, SURF, REAL, POISSON_TOL, STOP, SPREAD, PACK, STEADY (1: no step has a time); DIRECT and HOLD (the
 // steps after which a device's start begins anew, slowly, and its first 1/dt), EASE and EASY (how many
 // steps ease the ions' start, and by how much); NPAR and, with it, P_BAND .. P_MUI, NEAR (the step size
 // below which the next pass takes the tangents) and WAIT (that pass comes once 1 in WAIT of a warp's
@@ -63,7 +66,8 @@ struct Seg {           // a run of points with one material; point i's own value
   float mun, mup;      // mobilities of the edge i -> i+1, in the unit of the rows
   float eps;           // 2 eps V_T / (q N0 L^2)
   float kd, ni2, dop;  // direct recombination, the fixed charge (acceptors positive)
-  int end, ion;        // the last point of the run; its regions of mobile ions
+  int end, ion;        // the last point of the run; its regions of mobile ions, and from bit 16 on
+                       // the interface with traps after it, counted from 1
 #if NI
   float mui[2], pad[2];
 #endif
@@ -76,6 +80,9 @@ struct Reg {           // a region of one species: a density alike in it with it
   int first, last, contact;            // points; 1: up to the left contact, 2: to the right one
 };
 struct Level { float cn, cp, cn0, cp0, nt, charged; };  // C_n N0, C_p N0, C_n n_t0, C_p p_t0; 1: a donor or acceptor, +-1
+// A level at an interface: with the densities of both its points, k = 0 the left one's and 1 the right
+// one's. e = C_n n_t0, c = C_p p_t0; nt per volume of each point
+struct ILevel { float cn, cp, e[2], c[2], nt, charged; };
 struct Dev {
   double v0, vL, dv;   // contacts at 0 V, in V_T; half the voltage's sign over V_T
   double lnL, lpL, lnR, lpR;          // ln n, ln p at the contacts, in N0
@@ -85,12 +92,15 @@ struct Dev {
   float jn;            // the unit of the current, signed
   float floor;         // n_floor over N0
   float jscale;        // the current's scale (batch's J_scale) in its unit
+  float S[4], both;    // the contacts' recombination velocities (electrons, holes; left, right) in the
+  float pad;           // unit of a mobility over an interval, < 0 infinite; 0: extraction alone has them
   int first, count;    // its steps
 };
 // The derivatives in one parameter: of the fields above, _r relative to the field itself
 struct DSeg { float on, op, mun_r, mup_r, eps_r, kd, ni2, dop; };   // with ions also mui_r[2]
 struct DLevel { float cn, cp, cn0, cp0, nt; };
-struct DDev { float v0, vL, lnL, lpL, lnR, lpR, R, Gsh, vol_r, jn_r; };
+struct DDev { float v0, vL, lnL, lpL, lnR, lpR, R, Gsh, vol_r, jn_r, S_r[4]; };
+struct DILevel { float cn, cp, e[2], c[2], nt; };
 #if NI
 struct DSegIon : DSeg { float mui_r[2]; };
 #define DSeg DSegIon
@@ -103,7 +113,7 @@ struct Lane {
   real s1, s2, was, tan;              // the last two steps' sizes; the last time step's 1/dt; 1: tangents next
   // stage 0 Poisson and 1 the steady state at 0 V or, in light, the open circuit, the traps
   // neutral; 2 and 3 the same with their charge; 4 the steps
-  int dev, stage, k, it, fresh, nh, slow;
+  int dev, stage, k, it, fresh, nh, slow, branch;   // a bit per contact and carrier: S holds
   real hold;                           // a slow start's: 1/dt of the densities' pseudo time
 #if NI
   real dil[NREG];                   // what a region's old densities are scaled by, less 1
@@ -133,7 +143,29 @@ struct Point {         // a warp's data at one point
 #endif
 #endif
 };
+#if NIF
+struct IPoint {        // a warp's data at one interface
+  real o[NILEV][W];                    // the levels' occupations, as Point's
+#if NPAR
+  real ko[4][NILEV][W], xo[NILEV][NPAR][W];
+#endif
+};
+struct Trap {          // a level that both points fill, over a step or steady
+  real a, ia, full, empty, E, om, m, gap, fbar, ebar, dt, q, r, e, c;
+  // What the changes of its rates do: to the mean occupation, which the rates take, and to the
+  // step's change (in a steady state: to the occupation itself)
+  INL void moved(real dq, real dr, real de, real dc, real dold, bool moving, real& dbar, real& ddf) const {
+    const real da = dq + dr + de + dc, df = ((dq + dc) * empty - full * (dr + de)) * ia;
+    if (!moving) { dbar = ddf = df; return; }
+    dbar = df * (1 - m) + dold * m + gap * (E - m) * da * ia;
+    ddf = -(dold - df) * om - gap * E * da * dt;
+  }
+};
+#endif
 struct LaneTan;
+#if !NIF
+struct IPoint;
+#endif
 #if NPAR
 struct LaneTan { double V[NPAR], ref[NPAR]; };               // of the internal voltage, of Vref
 #define HAS(P_, a_) (((P_) >> (a_)) & 1u)
@@ -146,6 +178,7 @@ struct Args {
   double* V; float* J; u8* its; u32* queue; u32* steps;
   const Reg* reg;
   const float* dreg;                   // devices x parameters x regions, of `cref` and `tot` relative to them
+  const ILevel* ilev; IPoint* ipt; const DILevel* dilev;
   const DDev* ddev; const DSeg* dseg; const DLevel* dlev; const float* dG; LaneTan* dlane; float *dV, *dJ;
   int ndev, iters, maxit, pad;
 };
@@ -176,6 +209,9 @@ struct Args {
       H_[s_] += (double)E_[s_];                                                              \
     }                                                                                        \
   }
+#endif
+
+#if NI || NIF
 // m X = z, m eliminated from the unknowns f, g, the ions, v in this order
 INL void factor(real m[NU][NU], real low[NU][NU], real* inv) {
 #pragma unroll
@@ -206,10 +242,27 @@ INL void apply(real m[NU][NU], real low[NU][NU], real* inv, real* z) {  // z bec
 }
 #endif
 
+#if SURF
+// A contact with a finite recombination velocity S: the flux S (n_c - n_eq) in the contact's own density
+// n_c, that eliminated, is the ideal contact's flux times S/(g B + S), g B the conductance off the
+// contact
+INL real contact(real S, real g, real x, bool right, Side& L, Side& R) {
+  real B, Bm, dB, dBm;
+  bern(x, B, Bm, dB, dBm);
+  const real out = g * (right ? B : Bm), th = S / (out + S), dth = -th * g * (right ? dB : -dBm) / (out + S);
+  L.e = L.e * th + L.F * dth; R.e = R.e * th + R.F * dth;
+  L.F *= th; L.c *= th; L.o *= th; R.F *= th; R.c *= th; R.o *= th;
+  return th;
+}
+#endif
+
 extern "C" __global__ void transients(Args A) {
   const int id = blockIdx.x * blockDim.x + threadIdx.x, w = id & 31;
   Point* const pt = A.pts + (size_t)(id >> 5) * (NP + 1);      // pt[i]: point i (0: h alone)
   Lane L = A.lanes[id];
+#if NIF
+  IPoint* const it_ = A.ipt + (size_t)(id >> 5) * NIF;
+#endif
   Dev D;
   if (L.dev >= 0) D = A.dev[L.dev];
   u32 done_steps = 0;
@@ -223,6 +276,10 @@ extern "C" __global__ void transients(Args A) {
         L.dev = d; D = A.dev[d];
         L.stage = L.it = L.fresh = L.k = L.nh = 0;
         L.hold = L.slow ? HELD(L.slow) : real(0);
+        L.branch = 0;
+#if SURF
+        for (int k = 0; k < 4; ++k) L.branch |= (D.S[k] >= 0 && D.both > 0) << k;
+#endif
         L.s1 = L.s2 = real(1e30); L.Vint = L.Vref = 0; L.E[0] = L.E[1] = L.was = L.tan = 0;
 #if NPAR
         EACH A.dlane[id].V[a] = A.dlane[id].ref[a] = 0;
@@ -270,7 +327,7 @@ extern "C" __global__ void transients(Args A) {
 #if !NPAR
     const bool tangents = false;
 #endif
-#if NPAR || NI || NLEV
+#if NPAR || NI || NLEV || NIF
     real at_x = 0;                                             // how far along the device
 #endif
     if (L.dev < 0) continue;
@@ -340,7 +397,7 @@ extern "C" __global__ void transients(Args A) {
     // Neutral levels hold charge that Poisson does not see: the current changes along the device by
     // what they take, `held` up to a point; `mean` its average, as jaxdd averages the current
     real held = 0, mean = 0;
-#if NPAR || NLEV
+#if NPAR || NLEV || NIF
     // the change of `mean - held` at the last interval as a row on the state, and its part from the points passed
     real row[NU], ct = 0;
     for (int o = 0; o < NU; ++o) row[o] = 0;
@@ -357,6 +414,17 @@ extern "C" __global__ void transients(Args A) {
     // spread is what FP32 left of the balance, and the last one, which gives the voltage
     real Jm[4][8];
     const int at_j[4] = {NP * 3 / 8, NP / 2, NP * 5 / 8, NP};
+#if NIF
+    // What an interface's levels do at its right point, found at the left one: the rates of the electrons
+    // and holes, the charge, what the current loses there (`take`); [charge, electrons, holes] by ln n, ln p
+    // of the point itself and of the one before; the tangents
+    bool reach = false;                                        // the point after one with an interface
+    real iR[4] = {0, 0, 0, 0}, ownR[3][2] = {{0, 0}, {0, 0}, {0, 0}}, backR[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+#if NPAR
+    real tI[NPAR][3];
+    EACH for (int o = 0; o < 3; ++o) tI[a][o] = 0;
+#endif
+#endif
     for (int i = 0; i <= NP; ++i) {
       const bool last = i == S.end;
       double on1 = S.on, op1 = S.op;
@@ -378,6 +446,14 @@ extern "C" __global__ void transients(Args A) {
       Side n0, n1, p0, p1;
       edge(dv + (real)(on1 - S.on), (real)(f1 - f0), S.mun * ih, n0, n1);
       edge(-dv - (real)(op1 - S.op), (real)(g1 - g0), S.mup * ih, p0, p1);
+#if SURF
+      real thn = 1, thp = 1;
+      if (i == 0 || i == NP) {
+        const int k = i ? 2 : 0;
+        if (L.branch >> k & 1) thn = contact(D.S[k], S.mun * ih, dv + (real)(on1 - S.on), i, n0, n1);
+        if (L.branch >> k & 2) thp = contact(D.S[k + 1], S.mup * ih, -dv - (real)(op1 - S.op), i, p0, p1);
+      }
+#endif
       const double tn = f0 + v0 + S.on, tp = g0 - v0 - S.op;
       const real n = expd(tn), p = expd(tp), fu = S.eps * ih, Dr = fu * (moving ? de : dv), Fn = n * n0.F, Fp = p * p0.F;
 #if NI
@@ -390,7 +466,7 @@ extern "C" __global__ void transients(Args A) {
         Fq[s_] = den[s_] * q0[s_].F;
       }
 #endif
-#if NPAR || NLEV
+#if NPAR || NLEV || NIF
       real wn = 0, wp = 0;                                     // what a neutral level takes less, by ln n and ln p
 #endif
 #if NPAR
@@ -416,8 +492,15 @@ extern "C" __global__ void transients(Args A) {
             Xn[a] += e.on; Xp[a] -= e.op;
             if (last && i < NP) { jn = ds[a * NSEG + si + 1].on - e.on; jp = ds[a * NSEG + si + 1].op - e.op; }
           }
-          const real fn = Fn * (Xn[a] + (HAS(P_FLUX, a) ? e.mun_r : 0.f)) + n * (n0.c * g[a][1] + n0.e * (g[a][0] + jn));
-          const real fp = Fp * (Xp[a] + (HAS(P_FLUX, a) ? e.mup_r : 0.f)) + p * (p0.c * g[a][2] - p0.e * (g[a][0] + jp));
+          real mn = HAS(P_FLUX, a) ? e.mun_r : 0.f, mp = HAS(P_FLUX, a) ? e.mup_r : 0.f;
+#if SURF
+          if (i == 0 || i == NP) {
+            const float* const S_ = dd[a].S_r + (i ? 2 : 0);
+            mn = mn * thn + (1 - thn) * S_[0]; mp = mp * thp + (1 - thp) * S_[1];
+          }
+#endif
+          const real fn = Fn * (Xn[a] + mn) + n * (n0.c * g[a][1] + n0.e * (g[a][0] + jn));
+          const real fp = Fp * (Xp[a] + mp) + p * (p0.c * g[a][2] - p0.e * (g[a][0] + jp));
           if (i > 0) {
             const real k = k_ * (Xn[a] + Xp[a]) + (HAS(P_KD, a) ? e.kd * (n * p - S.ni2) - S.kd * e.ni2 : real(0)) - gen[a];
             ty[a][0] = moving ? un_ * Xn[a] - up_ * Xp[a] : n * Xn[a] - p * Xp[a];
@@ -525,6 +608,133 @@ extern "C" __global__ void transients(Args A) {
           }
         }
 #endif
+#if NIF
+        real far[3][2] = {{0, 0}, {0, 0}, {0, 0}}, back[3][2], late[NU];   // by the next point's ln n, ln p, the last one's
+        for (int o = 0; o < NU; ++o) late[o] = 0;
+        bool wide = reach;                                     // the rows have such
+        reach = false;
+        {
+          real iL[4], own[3][2];
+          for (int o = 0; o < 4; ++o) { iL[o] = iR[o]; iR[o] = 0; }
+          for (int o = 0; o < 3; ++o) for (int c = 0; c < 2; ++c) { own[o][c] = ownR[o][c]; back[o][c] = backR[o][c]; ownR[o][c] = backR[o][c] = 0; }
+#if NPAR
+          if (tangents) EACH { ty[a][1] += vol * tI[a][1]; ty[a][2] += vol * tI[a][2]; ty[a][0] += tI[a][0]; tI[a][0] = tI[a][1] = tI[a][2] = 0; }
+#endif
+          if (last && S.ion >> 16) {
+            wide = reach = true;
+            const int place = (S.ion >> 16) - 1;
+            const ILevel* const lv = A.ilev + ((size_t)L.dev * NIF + place) * NILEV;
+            const real nn[2] = {n, expd(f1 + v1 + on1)}, pp[2] = {p, expd(g1 - v1 - op1)};
+            const real far_x[2] = {at_x * vol, (at_x + hi) * D.vol * (hi + pt[min(i + 1, NP)].h[w])};
+            const bool turn = fresh && moving;
+            real wt[4] = {0, 0, 0, 0};                         // the takes' derivatives, weighted
+#if NPAR
+            real Xi[NPAR][4], Yi[NPAR][4];                     // the tangents of ln n and ln p at both points, their last changes
+            if (tangents) EACH {
+              Xi[a][0] = Xn[a]; Xi[a][2] = Xp[a]; Yi[a][0] = Yn[a]; Yi[a][2] = Yp[a];
+              const DSeg& e = ds[a * NSEG + si + 1];
+              const real x0_ = pt[i + 1].x[a][0][w], y0_ = pt[i + 1].sx[a][0][w], bn = HAS(P_BAND, a) ? e.on : 0.f, bp = HAS(P_BAND, a) ? e.op : 0.f;
+              Xi[a][1] = (moving ? pt[i + 1].x[a][1][w] + x0_ : real(0)) + bn; Xi[a][3] = (moving ? pt[i + 1].x[a][2][w] - x0_ : real(0)) - bp;
+              Yi[a][1] = pt[i + 1].sx[a][1][w] + y0_; Yi[a][3] = pt[i + 1].sx[a][2][w] - y0_;
+            }
+#endif
+#pragma unroll
+            for (int l = 0; l < NILEV; ++l) {
+              const ILevel T = lv[l];
+              if (!(T.nt > 0)) continue;
+              const real q[2] = {T.cn * nn[0], T.cn * nn[1]}, h[2] = {T.cp * pp[0], T.cp * pp[1]};
+              real o = moving ? it_[place].o[l][w] : real(0);
+              if (turn) {                                      // as the bulk's levels
+                const real qo_ = q[0] * exp(-dln) + q[1] * exp(-(ef1 + ev1)), ro_ = h[0] * exp(-dlp) + h[1] * exp(-(eg1 - ev1));
+                const real e = T.e[0] + T.e[1], c = T.c[0] + T.c[1], a = qo_ + ro_ + e + c, ia = 1 / a;
+                const real full = (qo_ + c) * ia, empty = (ro_ + e) * ia;
+                if (L.was > 0 && a < L.was) {
+                  o += (o >= 0 ? o - full : empty + o) * expm1(-a / L.was);
+                  if (fabs(o) > real(0.5)) o += o > 0 ? real(-1) : real(1);
+                } else {
+                  const real left = L.was > 0 ? (o >= 0 ? o - full : empty + o) * exp(-a / L.was) : real(0);
+                  o = full + left < real(0.5) ? full + left : left - empty;
+                }
+                it_[place].o[l][w] = o;
+              }
+#if NPAR
+              real ko_[4];
+              for (int j = 0; j < 4; ++j) ko_[j] = it_[place].ko[j][l][w];
+#endif
+              Trap t;
+              t.q = q[0] + q[1]; t.r = h[0] + h[1]; t.e = T.e[0] + T.e[1]; t.c = T.c[0] + T.c[1]; t.dt = dt;
+              t.a = t.q + t.r + t.e + t.c; t.ia = 1 / t.a; t.full = (t.q + t.c) * t.ia; t.empty = (t.r + t.e) * t.ia;
+              const real x = t.a * dt;
+              t.E = moving ? exp(-x) : real(0); t.om = moving ? -expm1(-x) : real(1); t.m = moving ? t.om / x : real(0);
+              t.gap = !moving ? real(0) : o >= 0 ? o - t.full : t.empty + o;
+              const real dl = t.gap * t.m, charged = T.charged != 0 && L.stage >= 2 ? real(0.5) : real(0);
+              t.fbar = t.full + dl; t.ebar = t.empty - dl;
+              // what a point takes, q ebar - e fbar, less what the round-off of its two terms leaves: the
+              // levels' exchange between the points is the same number in both
+              const real xn = q[0] * T.e[1] - T.e[0] * q[1], xp = h[0] * T.c[1] - T.c[0] * h[1];
+              const real df = moving ? -t.gap * t.om : T.charged > 0 ? -t.empty : t.full, store = moving ? dti * df : real(0);
+#pragma unroll
+              for (int k = 0; k < 2; ++k) {
+                real* const to = k ? iR : iL;
+                const real Rn_ = T.nt * ((q[k] * t.r - T.e[k] * t.c + (k ? -xn : xn)) * t.ia - (q[k] + T.e[k]) * dl);
+                const real Rp_ = T.nt * ((h[k] * t.q - T.c[k] * t.e + (k ? -xp : xp)) * t.ia + (h[k] + T.c[k]) * dl);
+                to[0] += charged * T.nt * df; to[1] += Rn_; to[2] += Rp_; to[3] += Rp_ - Rn_ + charged * T.nt * store;
+              }
+#pragma unroll
+              for (int j = 0; j < 4; ++j) {                    // by ln n left, right, ln p left, right
+                const real dq = j < 2 ? q[j & 1] : real(0), dr = j < 2 ? real(0) : h[j & 1];
+                real db, dd_;
+                t.moved(dq, dr, 0, 0, 0, moving, db, dd_);
+#if NPAR
+                if (tangents) it_[place].ko[j][l][w] = dd_;
+#endif
+#pragma unroll
+                for (int k = 0; k < 2; ++k) {
+                  const bool here = (j & 1) == k;
+                  const real Rn_ = T.nt * ((here ? dq * t.ebar : real(0)) - (q[k] + T.e[k]) * db);
+                  const real Rp_ = T.nt * ((here ? dr * t.fbar : real(0)) + (h[k] + T.c[k]) * db), ch = charged * T.nt * dd_;
+                  real (*const to)[2] = k ? (here ? ownR : backR) : (here ? own : far);
+                  to[0][j >> 1] += ch; to[1][j >> 1] += Rn_; to[2][j >> 1] += Rp_;
+                  wt[j] -= far_x[k] * (Rp_ - Rn_ + (moving ? dti * ch : real(0)));
+                }
+              }
+#if NPAR
+              if (tangents) {
+                const DILevel* const e_ = A.dilev + (size_t)L.dev * NPAR * NIF * NILEV + place * NILEV + l;
+                real od[NPAR];
+                EACH od[a] = it_[place].xo[l][a][w];
+                EACH {
+                  real dq[2] = {q[0] * Xi[a][0], q[1] * Xi[a][1]}, dr[2] = {h[0] * Xi[a][2], h[1] * Xi[a][3]};
+                  real de[2] = {0, 0}, dc[2] = {0, 0}, dnt = 0, old = 0;
+                  if (HAS(P_INT, a)) {
+                    const DILevel& e = e_[a * NIF * NILEV];
+                    for (int k = 0; k < 2; ++k) { dq[k] += e.cn * nn[k]; dr[k] += e.cp * pp[k]; de[k] = e.e[k]; dc[k] = e.c[k]; }
+                    dnt = e.nt;
+                  }
+                  if (moving) { old = od[a]; for (int j = 0; j < 4; ++j) old += ko_[j] * Yi[a][j]; }
+                  real db, dd_;
+                  t.moved(dq[0] + dq[1], dr[0] + dr[1], de[0] + de[1], dc[0] + dc[1], old, moving, db, dd_);
+                  const real ch = charged * (T.nt * dd_ + dnt * df), st = moving ? dti * ch : real(0);
+                  for (int k = 0; k < 2; ++k) {
+                    const real Rn_ = T.nt * (dq[k] * t.ebar - de[k] * t.fbar - (q[k] + T.e[k]) * db) + dnt * (q[k] * t.ebar - T.e[k] * t.fbar);
+                    const real Rp_ = T.nt * (dr[k] * t.fbar - dc[k] * t.ebar + (h[k] + T.c[k]) * db) + dnt * (h[k] * t.fbar - T.c[k] * t.ebar);
+                    tc[a] -= far_x[k] * (Rp_ - Rn_ + st);
+                    if (k) { tI[a][0] += ch; tI[a][1] += Rn_; tI[a][2] += Rp_; }
+                    else { ty[a][0] += ch; ty[a][1] += vol * Rn_; ty[a][2] += vol * Rp_; }
+                  }
+                  od[a] = old + dd_;
+                }
+                EACH it_[place].xo[l][a][w] = od[a];
+              }
+#endif
+            }
+            row[0] += wt[0] - wt[2]; row[1] += wt[0]; row[2] += wt[2];
+            late[0] = wt[1] - wt[3]; late[1] = wt[1]; late[2] = wt[3];
+          }
+          charge += iL[0]; Rn += iL[1]; Rp += iL[2]; held += vol * iL[3];
+          qn += own[0][0]; qp += own[0][1]; Rnn += own[1][0]; Rnp += own[1][1]; Rpn += own[2][0]; Rpp += own[2][1];
+        }
+#endif
         real rise = expdiff(n, p, tn, tp);                     // n - p, or its change over the step
         real net_n = pt[i].G[w] * at.G - Rn, net_p = pt[i].G[w] * at.G - Rp;
         if (moving) {
@@ -551,6 +761,7 @@ extern "C" __global__ void transients(Args A) {
         const real a00 = fl * sP, c00 = fu * sP;
         real N00 = -sum * sH, N01 = -(n + qn) * sH, N02 = (p - qp) * sH;
         real y0 = -((Dr - Dl - jump * (moving ? dem : dvm)) - (rise + charge) * H) * sP;
+        real u1 = 0, u2 = 0;                                   // what a rate counts in its row
         real a10 = 0, a11 = 0, a20 = 0, a22 = 0, c10 = 0, c20 = 0, y1 = 0, y2 = 0;
         real N10 = 0, N11 = -1, N12 = 0, N20 = 0, N21 = 0, N22 = -1, m11 = -1, m22 = -1;  // m11 is N11 - c11
 #if NPAR
@@ -574,7 +785,7 @@ extern "C" __global__ void transients(Args A) {
           a10 = Ln.e * t; a11 = Ln.c * t; c10 = n0.e * t;
           m11 = -(n0.o + Ln.F + Rnn * in) * t;
           N10 = (dF - (Rnn - Rnp) * in) * t; N11 = (dF - Rnn * in) * t; N12 = -Rnp * in * t;
-          y1 = -(dF + net_n * in) * t;
+          y1 = -(dF + net_n * in) * t; u1 = -in * t;
 #if NPAR
           t1 = t / n;
 #endif
@@ -582,26 +793,53 @@ extern "C" __global__ void transients(Args A) {
           a20 = -Lp.e * t; a22 = Lp.c * t; c20 = -p0.e * t;
           m22 = -(p0.o + Lp.F + Rpp * ip) * t;
           N20 = (-dG - (Rpn - Rpp) * ip) * t; N21 = -Rpn * ip * t; N22 = (dG - Rpp * ip) * t;
-          y2 = -(dG + net_p * ip) * t;
+          y2 = -(dG + net_p * ip) * t; u2 = -ip * t;
 #if NPAR
           t2 = t / p;
 #endif
         }
         real m10 = 0, m12 = 0, i0 = 0, i1 = 0, i2 = 0, l0 = 0, l2 = 0, k0 = 0, q20 = 0;     // the factors, for SOLVE
+#if NI || NIF
+        real m[NU][NU], low[NU][NU], inv[NU];                  // ... in a region, at an interface
+#if !NIF
+        const bool block = S.ion & 0x101;
+#else
+        const bool block = wide || S.ion & 0x101;
+        real ba[3][3], fa[3][3];                               // an interface's: of the last point, the next one
+        {
+          const real u[3] = {-sH, u1, u2};
+          for (int o = 0; o < 3; ++o) {
+            ba[o][0] = u[o] * (back[o][0] - back[o][1]); ba[o][1] = u[o] * back[o][0]; ba[o][2] = u[o] * back[o][1];
+            fa[o][0] = u[o] * (far[o][0] - far[o][1]); fa[o][1] = u[o] * far[o][0]; fa[o][2] = u[o] * far[o][1];
+          }
+        }
+#endif
 #if NI
-        real m[NU][NU], low[NU][NU], inv[NU];                  // ... in a region
         real qo[NI][NU], ki[NI], ti[NI];                       // Q's derivatives at the point, the rows' factors
         SPECIES { ki[s_] = ti[s_] = 0; for (int c = 0; c < NU; ++c) qo[s_][c] = 0; }
-        if (S.ion & 0x101) {                                   // in a region
+#endif
+        if (block) {
           const real n0_[3][3] = {{N00, N01, N02}, {N10, N11, N12}, {N20, N21, N22}};
           real N[NU][NU], y[NU];
 #pragma unroll
           for (int c = 0; c < NU; ++c) {
+#if NI
             N[0][c] = (c < 3 ? n0_[0][c < 3 ? c : 0] : -Z(c - 3) * den[c < 3 ? 0 : c - 3] * sH) - a00 * M_(0, c);
+#else
+            N[0][c] = n0_[0][c] - a00 * M_(0, c);
+#endif
             N[1][c] = (c < 3 ? n0_[1][c < 3 ? c : 0] : real(0)) - a10 * M_(0, c) - a11 * M_(1, c);
             N[2][c] = (c < 3 ? n0_[2][c < 3 ? c : 0] : real(0)) - a20 * M_(0, c) - a22 * M_(2, c);
           }
           y[0] = y0 - a00 * s[0]; y[1] = y1 - a10 * s[0] - a11 * s[1]; y[2] = y2 - a20 * s[0] - a22 * s[2];
+#if NIF
+          for (int o = 0; o < 3; ++o) {
+#pragma unroll
+            for (int c = 0; c < NU; ++c) N[o][c] += (c < 3 ? ba[o][c < 3 ? c : 0] : real(0)) - (ba[o][0] * M_(0, c) + ba[o][1] * M_(1, c) + ba[o][2] * M_(2, c));
+            y[o] -= ba[o][0] * s[0] + ba[o][1] * s[1] + ba[o][2] * s[2];
+          }
+#endif
+#if NI
           real cq[NI][2];                                      // what the row has of the next v, and its pivot
           SPECIES {
             const int r = 3 + s_;
@@ -651,13 +889,24 @@ extern "C" __global__ void transients(Args A) {
               cq[s_][0] = y[r] = 0; cq[s_][1] = -1;
             }
           }
+#endif
 #pragma unroll
           for (int r = 0; r < NU; ++r)
 #pragma unroll
             for (int c = 0; c < NU; ++c) m[r][c] = N[r][c];
           m[0][0] -= c00; m[1][0] -= c10; m[2][0] -= c20;
           m[1][1] = m11 - a10 * M_(0, 1) - a11 * M_(1, 1); m[2][2] = m22 - a20 * M_(0, 2) - a22 * M_(2, 2);
+#if NIF
+#pragma unroll
+          for (int o = 0; o < 3; ++o) {
+            if (o) m[o][o] += ba[o][o] - (ba[o][0] * M_(0, o) + ba[o][1] * M_(1, o) + ba[o][2] * M_(2, o));
+#pragma unroll
+            for (int c = 0; c < 3; ++c) N[o][c] += fa[o][c];
+          }
+#endif
+#if NI
           SPECIES { m[3 + s_][0] -= cq[s_][0]; m[3 + s_][3 + s_] = cq[s_][1]; }
+#endif
           factor(m, low, inv);
 #pragma unroll
           for (int c = 0; c < NU; ++c) {
@@ -668,6 +917,7 @@ extern "C" __global__ void transients(Args A) {
           }
           apply(m, low, inv, y);
           for (int r = 0; r < NU; ++r) s[r] = y[r];
+#if NI
           SPECIES if (!ON(S.ion, s_) || frozen) for (int r = 0; r < NU; ++r) M_(r, 3 + s_) = r == 3 + s_;
           SPECIES {                                            // what Q changes by, in the next point's steps
             real q[NU], k = 0;
@@ -681,6 +931,7 @@ extern "C" __global__ void transients(Args A) {
             for (int c = 0; c < NU; ++c) qa[s_][c] = q[c];
             qk[s_] += (double)k;
           }
+#endif
         } else {
 #endif
         N00 -= a00 * M_(0, 0); N01 -= a00 * M_(0, 1); N02 -= a00 * M_(0, 2);
@@ -699,7 +950,11 @@ extern "C" __global__ void transients(Args A) {
         SOLVE(M_(0, 2), M_(1, 2), M_(2, 2), N02, N12, N22)
 #if NI
           SPECIES { for (int o = 0; o < NU; ++o) M_(3 + s_, o) = M_(o, 3 + s_) = 0; M_(3 + s_, 3 + s_) = 1; s[3 + s_] = 0; }
+#endif
+#if NI || NIF
         }
+#endif
+#if NI
         SPECIES {
           for (int o = 0; o < 3; ++o) pt[i].mq[s_ * (NU + 4) + o][w] = M_(o, 3 + s_);
           for (int o = 0; o < NU; ++o) pt[i].mq[s_ * (NU + 4) + 3 + o][w] = M_(3 + s_, o);
@@ -710,8 +965,8 @@ extern "C" __global__ void transients(Args A) {
         KEEP(pt[i].m[1], M_(1, 0), M_(1, 1), M_(1, 2))
         KEEP(pt[i].m[2], M_(2, 0), M_(2, 1), M_(2, 2))
         KEEP(pt[i].m[3], s[0], s[1], s[2])
-#if NPAR || NLEV
-        if (moving) {
+#if NPAR || NLEV || NIF
+        if (moving || NIF) {
           // `mean - held` at the last interval is minus the sum of x_i times what point i takes
           const real c_ = -at_x * vol;
           row[0] += c_ * (wn - wp); row[1] += c_ * wn; row[2] += c_ * wp;
@@ -722,21 +977,33 @@ extern "C" __global__ void transients(Args A) {
 #if NPAR
         if (tangents) {
           EACH {
-            const real b0 = ty[a][0] - a00 * ts[a][0], b1 = ty[a][1] * t1 - a10 * ts[a][0] - a11 * ts[a][1],
+            real b0 = ty[a][0] - a00 * ts[a][0], b1 = ty[a][1] * t1 - a10 * ts[a][0] - a11 * ts[a][1],
                        b2 = ty[a][2] * t2 - a20 * ts[a][0] - a22 * ts[a][2];
-#if NI
-            if (S.ion & 0x101) {
+#if NIF
+            real bi[3];
+#pragma unroll
+            for (int o = 0; o < 3; ++o) bi[o] = ba[o][0] * ts[a][0] + ba[o][1] * ts[a][1] + ba[o][2] * ts[a][2];
+            b0 -= bi[0]; b1 -= bi[1]; b2 -= bi[2];
+#endif
+#if NI || NIF
+            if (block) {
               ts[a][0] = b0; ts[a][1] = b1; ts[a][2] = b2;
+#if NI
               SPECIES ts[a][3 + s_] = IN(S.ion, s_) ? ty[a][3 + s_] : real(0);
+#endif
               apply(m, low, inv, ts[a]);
+#if NI
               SPECIES {
                 real k = 0;
 #pragma unroll
                 for (int c = 0; c < NU; ++c) k += qo[s_][c] * ts[a][c];
                 qt[a][s_] += (double)k;
               }
+#endif
             } else {
+#if NI
               SPECIES ts[a][3 + s_] = 0;
+#endif
 #else
             {
 #endif
@@ -774,7 +1041,10 @@ extern "C" __global__ void transients(Args A) {
               real b[NU];
               b[0] = -a00 * tz[q][0]; b[1] = -a10 * tz[q][0] - a11 * tz[q][1]; b[2] = -a20 * tz[q][0] - a22 * tz[q][2];
               SPECIES b[3 + s_] = ki[s_] * (real)kz[q][s_] * ti[s_];
-              if (S.ion & 0x101) apply(m, low, inv, b);
+#if NIF
+              for (int o = 0; o < 3; ++o) b[o] -= ba[o][0] * tz[q][0] + ba[o][1] * tz[q][1] + ba[o][2] * tz[q][2];
+#endif
+              if (block) apply(m, low, inv, b);
               else { const real b0 = b[0], b1 = b[1], b2 = b[2]; SOLVE(b[0], b[1], b[2], b0, b1, b2) SPECIES b[3 + s_] = 0; }
               SPECIES {
                 real k = 0;
@@ -784,7 +1054,7 @@ extern "C" __global__ void transients(Args A) {
               }
 #pragma unroll
               for (int c = 0; c < NU; ++c) { tz[q][c] = b[c]; pt[i].sz[q][c][w] = b[c]; }
-#if NPAR || NLEV
+#if NPAR || NLEV || NIF
 #pragma unroll
               for (int c = 0; c < NU; ++c) tcz[q] += row[c] * b[c];
 #endif
@@ -813,8 +1083,8 @@ extern "C" __global__ void transients(Args A) {
             }
           }
 #endif
-#if NPAR || NLEV
-        if (moving) {                                          // along with the elimination
+#if NPAR || NLEV || NIF
+        if (moving || NIF) {                                   // along with the elimination
           real to[NU];
 #pragma unroll
           for (int c = 0; c < NU; ++c) {
@@ -822,6 +1092,9 @@ extern "C" __global__ void transients(Args A) {
 #pragma unroll
             for (int o = 0; o < NU; ++o) to[c] -= row[o] * M_(o, c);
           }
+#if NIF
+          for (int c = 0; c < NU; ++c) to[c] += late[c];
+#endif
           for (int c = 0; c < NU; ++c) row[c] = to[c];
         }
 #endif
@@ -839,7 +1112,7 @@ extern "C" __global__ void transients(Args A) {
         }
       }
       mean += hi * held;
-#if NPAR || NI || NLEV
+#if NPAR || NI || NLEV || NIF
       at_x += hi;
 #endif
       Dl = Dr; Fnl = Fn; Fpl = Fp;
@@ -862,7 +1135,7 @@ extern "C" __global__ void transients(Args A) {
       const real h0 = wr * (M_(0, 0) - M_(0, 1) + M_(0, 2)), h1 = wr * (M_(1, 0) - M_(1, 1) + M_(1, 2)), h2 = wr * (M_(2, 0) - M_(2, 1) + M_(2, 2));
       real fix = CURRENT(3, -s[0], -s[1], -s[2], 1 + s[1] + s[0], 1 + s[2] - s[0]) + Jm[3][6];
       real slope = CURRENT(3, h0, h1, h2, -(h1 + h0), -(h2 - h0));
-#if NPAR || NLEV
+#if NPAR || NLEV || NIF
       fix += ct; slope += wr * (row[0] - row[1] + row[2]);
 #endif
 #if NI
@@ -1076,6 +1349,21 @@ extern "C" __global__ void transients(Args A) {
       printf("stage %d step %d it %d: size %.2e V %.4f j %.4e hold %.1e\n", L.stage, L.k, L.it, (double)size, L.Vint, (double)j3, (double)L.hold);
 #endif
     bool ok = poisson ? size < POISSON_TOL : STOP(size, L.s1, L.s2, L.it);
+#if SURF
+    // Where S holds for extraction alone, an injecting contact is ideal. Which of the two is kept until
+    // Newton's steps are small: chosen anew in each of them, they alternate at the kink. From the third
+    // change on (bits 4 and up count them) the first contact alone changes that has to: together they may
+    // change for ever
+    if (!poisson && !tangents && D.both == 0 && (ok || size < real(1e-3))) {
+      const double vR = D.vL - 2 * D.dv * L.Vint;              // the contacts' logarithms less those beside them
+      const double d[4] = {pt[1].f[w] - (D.lnL - D.v0 - sg[0].on), pt[1].g[w] - (D.lpL + D.v0 + sg[0].op),
+                           pt[NP].f[w] - (D.lnR - vR - sg[NSEG - 1].on), pt[NP].g[w] - (D.lpR + vR + sg[NSEG - 1].op)};
+      int turn = 0;
+      for (int k = 0; k < 4; ++k)
+        if (D.S[k] >= 0 && fabs(d[k]) > 1e-9 && (d[k] > 0) != (L.branch >> k & 1) && !(turn && L.branch >> 4 > 2)) turn |= 1 << k;
+      if (turn) { L.branch = (L.branch ^ turn) + 16; L.s1 = L.s2 = real(1e30); if (L.it < 4 * A.maxit) continue; }
+    }
+#endif
 #if NPAR
     if (L.stage == 4) {
       if (tangents) ok = size < real(1e-2);  // else in FP64: the old tangents are gone
@@ -1097,7 +1385,7 @@ extern "C" __global__ void transients(Args A) {
     L.s2 = L.s1; L.s1 = size;
     if (!ok && L.it < (L.slow ? 4 : 1) * A.maxit && !tangents) continue;
     const int it = L.it;
-    L.it = 0; L.s1 = L.s2 = real(1e30);
+    L.branch &= 15; L.it = 0; L.s1 = L.s2 = real(1e30);
     if (L.stage < 4) { L.stage += L.stage == 2 && lit_oc ? 2 : 1; L.fresh = L.stage == 4; if (L.slow) L.hold = HELD(L.slow); continue; }
     const real j = j3 + (mean - Jm[3][7]), base = j3 - Jm[3][7];
     const real spread = fmax(fmax(fabs(js[0] - base), fabs(js[1] - base)), fabs(js[2] - base));

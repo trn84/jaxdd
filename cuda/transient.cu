@@ -192,18 +192,19 @@ extern "C" __global__ void transients(Args A) {
 #endif
         const float *h = A.h + (size_t)d * (NP + 2), *G = A.G + (size_t)d * (NP + 2);
         double x = 0;
-#if FREE == 3                                                  // near the splitting in this light, as n p ~ G
-        const Seg* sg0 = A.seg + (size_t)d * NSEG;
+#if FREE                                                       // near the splitting in this light, as n p ~ G,
+        const Seg* sg0 = A.seg + (size_t)d * NSEG;             // the majority's level at a contact the contact's
         const real G0 = A.step[D.first].G;
-        const double less = 0.5 * fmin(D.wr - D.wl, G0 > 0 ? -log((double)G0) : 1e30);
+        const double less = fmin(D.wr - D.wl, G0 > 0 ? -log((double)G0) : 1e30);
+        const bool electrons = FREE & 1 ? D.lnR > D.lpR : D.lnL > D.lpL;
 #endif
         for (int i = 0; i <= NP; ++i) {
           const double v = D.v0 + x * (D.vL - D.v0), ef = D.wl + x * (D.wr - D.wl);
           pt[i].h[w] = h[i]; pt[i].G[w] = G[i];
           pt[i].v[w] = v; pt[i].f[w] = -ef - v; pt[i].g[w] = ef + D.gp + v;
-#if FREE == 3
+#if FREE
           while (i > sg0->end) ++sg0;                          // at the potential neutral there
-          const double f_ = -D.wl - less, g_ = D.wr - less + D.gp, ln_n = f_ + sg0->on, ln_p = g_ - sg0->op;
+          const double f_ = -D.wl - (electrons ? 0 : less), g_ = D.wr + D.gp - (electrons ? less : 0), ln_n = f_ + sg0->on, ln_p = g_ - sg0->op;
           pt[i].f[w] = f_; pt[i].g[w] = g_;
           pt[i].v[w] = 0.5 * (ln_p - ln_n) - asinh(0.5 * sg0->dop * exp(-0.5 * (ln_n + ln_p)));
 #endif
@@ -237,6 +238,9 @@ extern "C" __global__ void transients(Args A) {
     const DSeg* const ds = A.dseg + (size_t)max(L.dev, 0) * NPAR * NSEG;
     const DLevel* const dl_ = A.dlev + (size_t)max(L.dev, 0) * NPAR * NSEG * NLEV;
     real ts[NPAR][NU], tF[NPAR][2], tc[NPAR];
+#if FREE
+    real tc0[NPAR];                                            // of the contact's current
+#endif
 #if NI
     double qt[NPAR][NI], dz[NPAR][NREG];                       // the tangents of Q, and of `dil`
     real te[NREG][NPAR];                                       // as t0 below
@@ -586,6 +590,9 @@ extern "C" __global__ void transients(Args A) {
             ty[a][2] = vol_ * (k + dti * (upd_ * Xp[a] + up_ * nc)) - (fp - tF[a][1] * to_p) * all_p;
           }
           tF[a][0] = fn; tF[a][1] = fp;
+#if FREE == 2
+          if (i == 0) tc0[a] = fn - fp;
+#endif
 #if FIELD
           gl[a] = g[a][0]; kl[a][0] = kn_; kl[a][1] = kp_;
 #endif
@@ -918,6 +925,11 @@ extern "C" __global__ void transients(Args A) {
         real u1 = 0, u2 = 0;                                   // what a rate counts in its row
         real a10 = 0, a11 = 0, a20 = 0, a22 = 0, c10 = 0, c20 = 0, y1 = 0, y2 = 0;
         real N10 = 0, N11 = -1, N12 = 0, N20 = 0, N21 = 0, N22 = -1, m11 = -1, m22 = -1;  // m11 is N11 - c11
+#if FREE == 1
+        real c12 = 0, c21 = 0;                                 // the contact's holes in the electrons' row, ...
+#else
+        constexpr real c12 = 0, c21 = 0;
+#endif
 #if NPAR
         if (tangents) EACH {
           real Fd = 0;
@@ -984,6 +996,34 @@ extern "C" __global__ void transients(Args A) {
           if (tangents) EACH { if (charges) ty[a][charges] = ty[a][0]; ty[a][0] = 0; }
           if (charges == 1) t1 = 1; else if (charges == 2) t2 = 1;
 #endif
+        }
+#elif FREE
+        // A steady state's sum of all balances is that no current flows to the one contact. It stands for the
+        // majority's balance beside it: a contact that hardly recombines is not seen beside the other rates in
+        // FP32, and with it the device's charge
+        const Side &nc_ = FREE == 1 ? n0 : Ln, &pc_ = FREE == 1 ? p0 : Lp;
+        constexpr real way = FREE == 1 ? 1 : -1;
+        if (i == (FREE == 1 ? NP : 1) && !poisson && !moving && !(L.hold > 0)) {
+          const bool e_ = n >= p;
+          const real own = 1 / (e_ ? n : p), wn = e_ ? real(1) : n * own, wp = e_ ? p * own : real(1);
+          const real all = wn * (nc_.c + fabs(nc_.F)) + wp * (pc_.c + fabs(pc_.F));
+          if (all > 0) {
+            const real t = (e_ ? 1 : -1) / all, y_ = way * (wp * pc_.F - wn * nc_.F) * t, m1 = -wn * nc_.o * t, m2 = wp * pc_.o * t;
+#if FREE == 1
+            const real c0 = (wn * nc_.e + wp * pc_.e) * t, k0 = (wn * SUM(nc_) + wp * SUM(pc_)) * t, k1 = wn * SUM(nc_) * t, k2 = -wp * SUM(pc_) * t;
+            if (e_) c12 = -wp * pc_.c * t; else c21 = wn * nc_.c * t;
+#else                                                          // the contact before it does not move
+            const real c0 = 0, k0 = -(wn * (SUM(nc_) + nc_.e) + wp * (SUM(pc_) + pc_.e)) * t, k1 = m1, k2 = m2;
+#endif
+            if (e_) { a10 = a11 = u1 = 0; c10 = c0; N10 = k0; N11 = k1; N12 = k2; m11 = m1; y1 = y_; }
+            else { a20 = a22 = u2 = 0; c20 = c0; N20 = k0; N21 = k1; N22 = k2; m22 = m2; y2 = y_; }
+#if NPAR
+            if (tangents) EACH                                 // the contact's own changes before it are in none of its terms
+              ty[a][e_ ? 1 : 2] = FREE == 1 ? tF[a][1] - tF[a][0]
+                : tc0[a] - n * (nc_.e * ts[a][0] + nc_.c * ts[a][1]) - p * (pc_.e * ts[a][0] - pc_.c * ts[a][2]);
+            (e_ ? t1 : t2) = t * own;
+#endif
+          }
         }
 #endif
         real m10 = 0, m12 = 0, i0 = 0, i1 = 0, i2 = 0, l0 = 0, l2 = 0, k0 = 0, q20 = 0;     // the factors, for SOLVE
@@ -1100,7 +1140,7 @@ extern "C" __global__ void transients(Args A) {
           for (int r = 0; r < NU; ++r)
 #pragma unroll
             for (int c = 0; c < NU; ++c) m[r][c] = N[r][c];
-          m[0][0] -= c00; m[1][0] -= c10; m[2][0] -= c20;
+          m[0][0] -= c00; m[1][0] -= c10; m[2][0] -= c20; m[1][2] -= c12; m[2][1] -= c21;
           m[1][1] = m11 - a10 * M_(0, 1) - a11 * M_(1, 1); m[2][2] = m22 - a20 * M_(0, 2) - a22 * M_(2, 2);
 #if NIF
 #pragma unroll
@@ -1145,8 +1185,8 @@ extern "C" __global__ void transients(Args A) {
         m11 -= t11; m22 -= t22;
         N10 -= a10 * M_(0, 0) + a11 * M_(1, 0); N11 -= t11; N12 -= a10 * M_(0, 2) + a11 * M_(1, 2);
         N20 -= a20 * M_(0, 0) + a22 * M_(2, 0); N21 -= a20 * M_(0, 1) + a22 * M_(2, 1); N22 -= t22;
-        m10 = N10 - c10; m12 = N12;
-        i1 = 1 / m11; l2 = N21 * i1; l0 = N01 * i1;
+        m10 = N10 - c10; m12 = N12 - c12;
+        i1 = 1 / m11; l2 = (N21 - c21) * i1; l0 = N01 * i1;
         q20 = N20 - c20 - l2 * m10; i2 = 1 / (m22 - l2 * m12);
         k0 = (N02 - l0 * m12) * i2; i0 = 1 / (N00 - c00 - l0 * m10 - k0 * q20);
         y0 -= a00 * s[0]; y1 -= a10 * s[0] + a11 * s[1]; y2 -= a20 * s[0] + a22 * s[2];

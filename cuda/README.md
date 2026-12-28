@@ -126,14 +126,18 @@ that by the grid's error. All devices converge in FP32.
   and that point recombines there by the surface's velocities. All devices of a call have the same
   ends free. No current flows, at any voltage, and there is no admittance. With both ends free nothing
   fixes the potential, and the balance of one point follows from all others': that row holds the last
-  point's potential instead. The start is then neutral at every point, its Fermi levels split as far
-  as the device needs to recombine what the light generates. Of 1152 stacks drawn far apart (mobilities
-  over four decades, velocities and trap densities over six and three, doping over three, with ions or
-  without, of all three statistics) none fails; from a dark start 1 in 4 did.
+  point's potential instead. With one free end the sum of all balances, no current through the contact,
+  stands for the majority's beside it: a contact that hardly recombines would be lost in FP32. The start
+  is neutral at every point, its Fermi levels split as far as the device needs to recombine what the
+  light generates; from a dark start 1 in 4 stacks with both ends free fails.
+- Of 2560 such stacks drawn far apart (mobilities over four decades, surface velocities over six, trap
+  densities and doping over three, with ions or without, of all three statistics; both ends free, or one
+  beside a contact with infinite or finite velocities) one fails, in time, where the contact's velocities
+  hold for extraction alone (below); the JAX solver fails there for 1 in 3.
 - `solve(..., emission=True)` gives, at every step, the direct recombination over the whole device,
   the integral of `k n p` that a photoluminescence transient follows, and the voltage it implies; for
   devices with contacts too. With free ends the implied voltages agree with the JAX solver's to 4e-6 V
-  and the decays to 7e-5 of themselves.
+  and the decays to 2e-4 of themselves (1e-7 at the median).
 - An interface's levels couple its two points: the rows of these two points alone have full blocks.
   Of 512 devices with 1e12 to 1e17 such traps per m² of any kind none fails.
 - A finite surface recombination is a factor on the contact's flux, `S/(g·B + S)`: no new unknown, and

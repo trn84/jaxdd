@@ -171,9 +171,9 @@ def _free(b: dict) -> int:
 
 
 def _free_fields(b: dict, dev: dict, xp, free) -> dict:
-    """A device with a free end: its surfaces' velocities, and the start at the one contact's
-    potential and Fermi level. With none: the electrons' level `wl` and the holes' `wr`, about the
-    middle of the gap, split as `_splitting` has it."""
+    """A device with a free end: its surfaces' velocities, and the start's Fermi levels, the
+    electrons' `wl` and the holes' `wr`, split as `_splitting` has it: the majority's at the one
+    contact is the contact's, with none both are about the middle of the gap."""
     unit = xp.asarray(b["L"], dtype=float) / (xp.asarray(b["Vt"], dtype=float) * MU0)
     out, S = {}, []
     for end, place in enumerate((0, -1)):
@@ -181,20 +181,23 @@ def _free_fields(b: dict, dev: dict, xp, free) -> dict:
             v = xp.asarray(b["s"][f"fs_{carrier}"], dtype=float)[:, place] * unit
             S.append(v if free >> end & 1 else dev["S"][:, 2 * end + k])
     out["S"] = xp.stack(S, 1)
-    if free == 1:
-        out |= {"v0": dev["vL"], "wl": dev["wr"]}
-    elif free == 2:
-        out |= {"vL": dev["v0"], "wr": dev["wl"]}
+    split = _splitting(b, xp)
+    if free < 3:
+        side, v, level = ("R", "vL", dev["wr"]) if free == 1 else ("L", "v0", dev["wl"])
+        electrons = dev["ln" + side] > dev["lp" + side]
+        out |= {"v0": dev[v], "vL": dev[v], "wl": xp.where(electrons, level, level - split),
+                "wr": xp.where(electrons, level + split, level)}  # fmt: skip
     else:
-        middle, half = -0.5 * dev["gp"], 0.5 * _splitting(b, xp)
-        out |= {"v0": 0 * dev["v0"], "vL": 0 * dev["v0"], "wl": middle - half, "wr": middle + half}
+        middle = -0.5 * dev["gp"]
+        out |= {"v0": 0 * dev["v0"], "vL": 0 * dev["v0"]}
+        out |= {"wl": middle - 0.5 * split, "wr": middle + 0.5 * split}
         out["gauge"] = xp.asarray(b["s"]["gauge_col"], dtype=float)
     return out
 
 
 def _splitting(b: dict, xp):
     """The splitting of the Fermi levels (V_T) at which each device, neutral everywhere, recombines
-    what the light generates: jaxdd's own start between two free ends."""
+    what the light generates (jaxdd's own start between two free ends)."""
     import jax
     import jax.numpy as jnp
 

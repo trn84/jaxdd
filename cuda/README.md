@@ -78,7 +78,8 @@ voltage, is solved again in FP64. This does not catch every error (the 9 devices
 `transient.py` solves `jaxdd.solve_transient`'s steps: at a given voltage, with a series resistance
 and a shunt, and at the open circuit; any number of trap levels in the bulk and at the interfaces,
 neutral or charged, whose occupation follows in time; contacts with a finite surface recombination,
-for extraction alone or in both directions; mobile anions, cations or both, alike or not, in one region or
+for extraction alone or in both directions; Auger recombination, field-dependent mobilities,
+Langevin's rate in the field, Braun's dissociation; mobile anions, cations or both, alike or not, in one region or
 several, also up to a contact. 400 points, on the RTX 4070 Ti
 SUPER:
 
@@ -118,9 +119,13 @@ that by the grid's error. All devices converge in FP32.
   no difference of nearly equal currents. The JAX solver loses 5e-3 A/m² there in FP64, at a contact
   that blocks (`S` = 3e-4 m/s, 2e24 electrons per m³ in front of it).
 - With `S` for extraction alone (the default) which way a contact acts is chosen near the solution, as
-  in the JAX solver. With four such velocities drawn between 1e-4 and 1e5 m/s, 1 in 5 photovoltages
-  and 1 in 35 J-V curves have a step without a solution that agrees with its choice; the JAX solver
-  does not converge for most of them either. In both directions (`surface="robin"`) 1 in 60 fails.
+  in the JAX solver. At the kink between the two a step can be without a solution that agrees with its
+  choice: where both give the same current to 1e-4 of its scale, either is taken. Of 512
+  photovoltages with four such velocities drawn between 1e-4 and 1e5 m/s none fails (the JAX solver
+  does not converge for 1 in 5), of 512 J-V curves 13.
+- Braun's probability, an integral over the pairs' distances, is a table in the logarithm of its rates
+  for each layer, made with the arrays (error below 1e-6). SIMsalabim's coarser integration
+  (`braun="simss"`) is refused.
 - A device is solved again in FP64 where a step does not converge or the current differs by more
   than 1e-4 of its scale along the device.
 
@@ -165,9 +170,9 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 
 ## What it does not do
 
-Refused with an error by both kernels: other statistics than Boltzmann's, free surfaces,
-field-dependent mobility and generation, Auger, ions bounded by their sites. `curve.cu`, the faster
-one for J-V curves with alike anions and cations, has no charged traps, trap levels, interface traps,
-finite surface recombination, several ion regions, ions up to a contact, series resistance
+Refused with an error by both kernels: other statistics than Boltzmann's, free surfaces and ions
+bounded by their sites. `curve.cu`, the faster one for J-V curves with alike anions and cations, has no
+charged traps, trap levels, interface traps, finite surface recombination, rates in the field, Auger
+recombination, several ion regions, ions up to a contact, series resistance
 (`external_voltages` gives its curves' from the currents) or derivatives: `transient.cu` has. Neither
 runs on several GPUs.

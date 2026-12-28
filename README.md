@@ -30,12 +30,12 @@ tutorial, model, solver with flowcharts, batching, hardware, validation).
 Python 3.11 or newer. The release, from GitHub:
 
 ```bash
-pip install "jaxdd @ git+https://github.com/trn84/jaxdd@v0.8.0"            # CPU
-pip install "jaxdd[cuda12] @ git+https://github.com/trn84/jaxdd@v0.8.0"    # an NVIDIA GPU
+pip install "jaxdd @ git+https://github.com/trn84/jaxdd@v0.9.0"            # CPU
+pip install "jaxdd[cuda12] @ git+https://github.com/trn84/jaxdd@v0.9.0"    # an NVIDIA GPU
 ```
 
-or the wheel attached to the [release](https://github.com/trn84/jaxdd/releases/tag/v0.8.0)
-(`pip install jaxdd-0.8.0-py3-none-any.whl`, with `"jax[cuda12]"` on an NVIDIA GPU). jaxdd is
+or the wheel attached to the [release](https://github.com/trn84/jaxdd/releases/tag/v0.9.0)
+(`pip install jaxdd-0.9.0-py3-none-any.whl`, with `"jax[cuda12]"` on an NVIDIA GPU). jaxdd is
 pure Python on JAX ≥ 0.4.31 and NumPy ≥ 1.26; the extra `fit` adds SciPy for `jaxdd.fit`.
 With a CUDA jaxlib, JAX uses the GPU by default; `JAX_PLATFORMS=cpu` forces the CPU.
 
@@ -127,6 +127,7 @@ writes `benchmarks/results/<label>.json`; commit it to add the machine.
 | `validation/` | the comparisons with SimSS, the test run above with its expected output, and timings |
 | `benchmarks/` | curves per second of jaxdd and SimSS per machine, results and figure |
 | `simss/` | a container image with SimSS 5.36 and the patch for frozen ions |
+| `cuda/` | the CUDA kernel, a prototype beside the package, and its timings: [`cuda/README.md`](cuda/README.md) |
 | `rocm/` | scripts and the HIP kernel for the AMD MI50 |
 | `assets/` | the logo |
 | `pyproject.toml` | the package's metadata and dependencies |

@@ -191,6 +191,7 @@ microseconds per evaluation are needed.
 | `tests/` | pytest suite, in parallel (pytest-xdist); `tests/data/` SimSS and ZimT runs (inputs and their `JV.dat`, `tj.dat`) as reference |
 | `validation/` | scripts that compare with SimSS and time the solver ([validation.md](validation.md)) |
 | `benchmarks/` | jaxdd against SimSS per machine, the README's figure ([hardware.md](hardware.md)) |
+| `cuda/` | J-V curves, transients and impedances in a CUDA kernel, a prototype beside the package ([hardware.md](hardware.md#the-cuda-kernel-and-when-the-jax-solver-is-the-better-choice)) |
 | `rocm/` | running on AMD MI50 (gfx906) cards, the block sweep's HIP kernel ([hardware.md](hardware.md)) |
 | `simss/` | building SimSS, the reference, with the patch for frozen ions ([README](../simss/README.md)) |
 | `PLAN.md` | what is planned and what may come |

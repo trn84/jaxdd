@@ -5,6 +5,7 @@ takes them, at a given voltage, with a series resistance and at the open circuit
 from __future__ import annotations
 
 import ctypes as C
+import time
 from typing import NamedTuple
 
 import numpy as np
@@ -53,8 +54,15 @@ class Args(C.Structure):
     _fields_ = [(k, C.c_uint64) for k in ("pts", "lanes", "dev", "seg", "lev", "h", "G", "step",
                                           "V", "J", "its", "queue", "steps", "reg", "dreg", "ilev",
                                           "ipt", "dilev", "more", "dmore", "tab", "ddev", "dseg",
-                                          "dlev", "dG", "dlane", "dV", "dJ")] + [
+                                          "dlev", "dG", "dlane", "dV", "dJ", "state")] + [
         (k, C.c_int) for k in ("ndev", "iters", "maxit", "pad")]  # fmt: skip
+
+
+class SpectrumArgs(C.Structure):
+    _fields_ = [(k, C.c_uint64) for k in ("state", "its", "device", "laps", "dev", "seg", "lev",
+                                          "h", "G", "step", "reg", "ilev", "more", "tab", "Y")] + [
+        ("dt", C.c_double), ("start", C.c_uint32), ("count", C.c_uint32), ("nf", C.c_int),
+        ("pad", C.c_int)]  # fmt: skip
 
 
 class Layout(NamedTuple):
@@ -533,9 +541,50 @@ def solve(c: dict, steps, gpu: Gpu, again=True, count=None, **options):
             **{**options, "real": "double", "iters": 2}
         )  # fmt: skip
         info["seconds"] += more["seconds"]
-        for k in info.keys() & {"dV", "dJ"}:
+        for k in info.keys() & {"dV", "dJ", "Y"}:
             info[k][rows] = more[k]
     return V, J, its, info
+
+
+def _spectra(gpu: Gpu, p: dict, laps, dt, shapes, shape, info, real="float", block=128, lanes=256):
+    """`impedance.cu` at the steady states `one_pass` left on the card: their `dJ/dV` (S/m²), steps
+    by frequencies; 0 where a step did not converge."""
+    fn = gpu.function("admittance", (*shapes, f"-DREAL={real}", "-DPACK=0"), "impedance.cu")
+    laps = np.asarray(laps, complex).ravel()
+    total = int(np.prod(shape)) * len(laps)
+    p["laps"], p["Y"] = gpu.put(laps), gpu.put(np.zeros((total, 2), "f4"))
+    args = SpectrumArgs(**{k: p[k].value for k, _ in SpectrumArgs._fields_[:15] if k in p},
+                        dt=dt, nf=len(laps))  # fmt: skip
+    start, each = time.perf_counter(), 4 * lanes * gpu.sms  # a launch of some milliseconds
+    for first in range(0, total, each):
+        args.start, args.count = first, min(each, total - first)
+        gpu.launch(fn, args, -(-args.count // block), block)
+    Y = gpu.get(p["Y"], (*shape, len(laps)), "c8")  # waits for the launches
+    info["spectra"] = time.perf_counter() - start
+    return Y
+
+
+def impedance(c: dict, frequencies, voltages, gpu: Gpu, dt=None, G=1.0, **options):
+    """`(Z, Y, J, converged, info)` of `compact`'s devices, as `jaxdd.solve_impedance` gives them:
+    at the internal voltages `voltages` (V; one for all, or devices x voltages) and `frequencies`
+    (Hz), in the light `G`; `Z` and `Y` devices x voltages x frequencies. `dt`: what steps of `dt`
+    (s) in time would show. The steady states go along the voltages, extrapolated from the last
+    ones; the traps' occupations and the ions follow at their own rates."""
+    n = len(c["dev"])
+    volts = np.atleast_1d(np.asarray(voltages, float))
+    volts = np.broadcast_to(volts, (n, volts.shape[-1]))
+    omega = 2j * np.pi * np.atleast_1d(np.asarray(frequencies, float))
+    laps = omega if dt is None else -np.expm1(-omega * dt) / dt
+    bare = c["dev"].copy()
+    bare["R"] = bare["Gsh"] = 0
+    dark = np.zeros(volts.shape, bool)
+    steps = program(np.zeros(volts.shape), volts, dark, np.full(volts.shape, float(G)), dark)
+    _, J, its, info = solve({**c, "dev": bare}, steps, gpu, laps=laps, over=dt or 0.0, **options)
+    Y = info.pop("Y").astype(complex)
+    ok = its > 0
+    Y[~ok] = np.nan
+    R, shunt = (c["dev"][k][:, None, None] for k in ("R", "Gsh"))
+    return 1 / (Y + shunt) + R, Y, J, ok, info
 
 
 def _moves(c: dict) -> dict:
@@ -569,11 +618,14 @@ def _moves(c: dict) -> dict:
 def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=128, real="float",
              pack=False, stop="((size) < 1e-4)", spread=1e-4, poisson_tol="1e-2",
              regs=0, ease=4, easy=5, direct=30, hold=1e9, near=3e-4, wait=1, count=None,
-             moves=None, debug=None):  # fmt: skip
+             moves=None, debug=None, laps=None, over=0.0,
+             fine=True):  # fmt: skip
     """`solve` in one precision: a step not converged, and each one after it, has 0 Newton steps.
     With the derivatives (`compact`'s `tangents`): below the step size `near` the next Newton step
     takes them along, for a warp's lanes together: when 1 in `wait` of them is ready. `moves`:
-    those of a `Layout`, so that all batches of the structure share one compilation."""
+    those of a `Layout`, so that all batches of the structure share one compilation. `laps`: also
+    `info["Y"]`, each steady state's `dJ/dV` at these `iω` (`impedance`; `over`: its `dt`), in FP64
+    with `fine`: in FP32 its real part is off by up to 3 %."""
     n, P, NLEV, shape = len(c["dev"]), c["h"].shape[1], c["lev"].shape[2], steps.shape
     pack, own = pack and real == "float", _moves(c)
     m = own["NPAR"]
@@ -591,13 +643,17 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
     species = kinds.bit_count()
     interfaces, ilevels = c["ilev"].shape[1:] if "ilev" in c else (0, 0)
     lanes, iters = lanes or ((192 if steady else 128) if m else 256), iters or (4 if m else 8)
-    fn = gpu.function("transients", (
+    if laps is not None and not steady:
+        raise ValueError("the admittance is that of steady states")
+    shapes = (
         f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DNSEG={c['seg'].shape[1]}",
-        f"-DNLEV={NLEV}", f"-DREAL={real}", f"-DPOISSON_TOL={poisson_tol}", f"-DPACK={int(pack)}",
-        f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}",
-        f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
+        f"-DNLEV={NLEV}", f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
         f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DSURF={int((c['dev']['S'] >= 0).any())}",
         f"-DFIELD={int('more' in c)}", f"-DNTAB={c['tab'].shape[1] if 'tab' in c else 0}",
+    )  # fmt: skip
+    fn = gpu.function("transients", (
+        *shapes, f"-DREAL={real}", f"-DPOISSON_TOL={poisson_tol}", f"-DPACK={int(pack)}",
+        f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}",
         f"-DEASE={ease}", f"-DEASY={easy}",
         f"-DDIRECT={direct}", f"-DHOLD={hold}", f"-DNEAR={near}", f"-DWAIT={wait}",
         *(f"-D{k}={v}" + "u" * k.startswith("P_") for k, v in own.items()),
@@ -639,6 +695,8 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
                      dlane=gpu.alloc(lanes * 2 * m * 8),
                      dV=gpu.put(np.zeros((len(steps), m), "f4")),
                      dJ=gpu.put(np.zeros((len(steps), m), "f4")))  # fmt: skip
+        if laps is not None:
+            p["state"] = gpu.alloc(len(steps) * (P - 1) * (3 + species) * 8)
         args = Args(**{k: v.value for k, v in p.items()}, ndev=n, iters=iters, maxit=maxit)
         info = drain(gpu, fn, args, p["steps"], lanes, block, iters,
                      (1 + (m > 0)) * maxit * int(count.max()) * (n // lanes + 2))  # fmt: skip
@@ -646,6 +704,11 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
                gpu.get(p["its"], shape, "u1"))  # fmt: skip
         if m:
             info["dV"], info["dJ"] = (gpu.get(p[k], (*shape, m), "f4") for k in ("dV", "dJ"))
+        if laps is not None:
+            rows = np.repeat(np.arange(n, dtype="i4"), count)
+            p["device"] = gpu.put(rows)
+            info["Y"] = _spectra(gpu, p, laps, over, shapes, shape, info,
+                                 "double" if fine else "float")  # fmt: skip
     finally:
         for v in p.values():
             gpu("cuMemFree", v)

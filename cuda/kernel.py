@@ -123,7 +123,8 @@ def _nvrtc():
 def compile_cubin(options: list[str], file: str = "curve.cu") -> bytes:
     rtc = _nvrtc()
     prog, size = C.c_void_p(), C.c_size_t()
-    source = (HERE / "common.cu").read_text() + (HERE / file).read_text()
+    files = ("common.cu", *(("device.cu",) if file != "curve.cu" else ()), file)
+    source = "".join((HERE / f).read_text() for f in files)
     rtc.nvrtcCreateProgram(C.byref(prog), source.encode(), file.encode(), 0, None, None)
     opts = (C.c_char_p * len(options))(*(o.encode() for o in options))
     err = rtc.nvrtcCompileProgram(prog, len(options), opts)
@@ -178,6 +179,10 @@ class Gpu:
             self.functions[key] = fn
         return self.functions[key]
 
+    def launch(self, fn, args, blocks: int, block: int):
+        params = (C.c_void_p * 1)(C.cast(C.pointer(args), C.c_void_p))
+        self("cuLaunchKernel", fn, blocks, 1, 1, block, 1, 1, 0, None, params, None)
+
     def alloc(self, size):
         p = C.c_uint64()
         self("cuMemAlloc", C.byref(p), C.c_size_t(int(size)))
@@ -209,12 +214,11 @@ def drain(gpu: Gpu, fn, args, steps, lanes: int, block: int, iters: int, most: i
     launch (short launches, as the card may also draw a desktop). `steps`: its two counters on the
     card, the Newton steps done and the lanes still at work; `most`: Newton steps per lane at
     most."""
-    params = (C.c_void_p * 1)(C.cast(C.pointer(args), C.c_void_p))
     total, launches, longest, start = 0, 0, 0.0, time.perf_counter()
     while True:
         t = time.perf_counter()
         gpu.write(steps, np.zeros(2, "u4"))
-        gpu("cuLaunchKernel", fn, lanes // block, 1, 1, block, 1, 1, 0, None, params, None)
+        gpu.launch(fn, args, lanes // block, block)
         done, alive = gpu.get(steps, 2, "u4")
         longest = max(longest, time.perf_counter() - t)
         total, launches = total + int(done), launches + 1

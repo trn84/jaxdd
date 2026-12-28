@@ -2,6 +2,7 @@
 
     python cuda/bench_transients.py [transients=16384] [distinct=256] [--lanes N] [--regs N]
     python cuda/bench_transients.py 8192 32 --derivatives     # with those in 16 parameters
+    python cuda/bench_transients.py 4096 32 --impedance       # the devices' impedance instead
 
 Some of the committed ZimT inputs, their devices drawn as `validation/transient_bench.py` draws
 them: the photovoltage after a pulse at the open circuit (`zimt_tpv_light`) and a light pulse on a
@@ -27,7 +28,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from kernel import Gpu
-from transient import compact, program, solve, take
+from transient import compact, impedance, program, solve, take
 from transient_bench import variant_setups  # validation's
 
 from jaxdd import (
@@ -39,6 +40,7 @@ from jaxdd import (
     read_tvg,
     solve_transient,
 )
+from jaxdd.impedance import solve_impedance
 
 CASES = ("zimt_tpv_light", "zimt_trapfiles_photo_light", "zimt_ions_fast_light", "steady")
 
@@ -124,6 +126,24 @@ def derivatives(setups, tvg, gpu, a) -> None:
               f"{np.median(off):.1e} at the median; at most, by parameter: {worst}")  # fmt: skip
 
 
+def spectra(batch, c, gpu, a) -> None:
+    """Impedances in light at 0 and 0.8 V, 21 frequencies from 0.01 Hz to 100 MHz."""
+    n, f, volts = a.distinct, np.logspace(-2, 8, 21), (0.0, 0.8)
+    many = np.resize(np.arange(n), a.transients)
+    Y, _, ok, info = impedance(take(c, many), f, volts, gpu)[1:]
+    solve_impedance(batch, f, volts[0], max_iter=100)
+    t = time.perf_counter()
+    ref = [solve_impedance(batch, f, v, max_iter=100) for v in volts]
+    t = time.perf_counter() - t
+    good, Yr = ok[:n].T & [r.converged for r in ref], np.array([r.Y for r in ref])
+    off = np.abs(np.moveaxis(Y[:n], 1, 0) - Yr)[good] / np.abs(Yr[good])
+    rate = ok.size / (info["seconds"] + info["spectra"])
+    print(f"  {rate:.0f} spectra/s of {len(f)} frequencies with their steady states, "
+          f"{ok.size / info['spectra']:.0f} without (jaxdd at batch {n}: {good.size / t:.0f}); "
+          f"{(~ok).sum()} unconverged; |dY|/|Y| {np.median(off):.1e} at the median, "
+          f"{off.max():.1e} at most; {good.sum()} of {good.size} compared")  # fmt: skip
+
+
 def curve(setups) -> TVG:
     """The steps of a J-V curve, -0.2 to 1.2 V in 29 external voltages; gives the setups a series
     resistance."""
@@ -140,6 +160,7 @@ def main() -> None:
     p.add_argument("--lanes", type=int, help="per streaming multiprocessor")
     p.add_argument("--regs", type=int, default=0, help="the registers of a thread at most")
     p.add_argument("--derivatives", action="store_true", help="in PARAMETERS; few `distinct`")
+    p.add_argument("--impedance", action="store_true", help="at 0 and 0.8 V")
     p.add_argument("--case", action="append", help=f"of {', '.join(CASES)}, or tests/data's")
     a = p.parse_args()
     gpu = Gpu()
@@ -154,6 +175,10 @@ def main() -> None:
             continue
         batch = prepare([build_device(s) for s in setups])
         batch["curr_diff"] = np.ones(a.distinct)
+        if a.impedance:
+            print(f"{case}, {gpu.name}:")
+            spectra(batch, compact(batch), gpu, a)
+            continue
         rows = [np.broadcast_to(v, (a.distinct, len(tvg.t))) for v in (
             tvg.t, tvg.Vext, tvg.oc, tvg.G_frac, np.zeros(len(tvg.t), bool))]  # fmt: skip
         c, steps = compact(batch), program(*rows)

@@ -1,8 +1,9 @@
-# J-V curves and transients in one CUDA kernel (prototype)
+# J-V curves, transients and impedances in CUDA kernels (prototype)
 
 `curve.cu` solves whole J-V curves on an NVIDIA GPU, outside JAX: Poisson's start, the pre-bias,
 every voltage. `transient.cu` takes devices through the steps of a transient, or along a J-V curve
 with charged traps and a series resistance; mobile ions move with the time or stay at a pre-bias.
+`impedance.cu` takes the steady states `transient.cu` finds to their response at each frequency.
 They answer one question: how many devices per second a card can do. jaxdd does not use them, and
 the JAX solver is their reference.
 
@@ -13,6 +14,7 @@ python cuda/bench.py 4096 --double    # FP64 throughout, for comparison
 python cuda/bench.py 393216 --lanes 384 --regs 168 --iters 32   # the settings for an A100
 python cuda/bench_transients.py       # three ZimT transients and a J-V curve, 16384 each
 python cuda/bench_transients.py 8192 16 --derivatives   # with the derivatives in 16 parameters
+python cuda/bench_transients.py 4096 32 --impedance     # impedances at 21 frequencies
 ```
 
 It needs no compiler and no wheel: NVRTC, which `jax[cuda12]` installs, compiles the kernel at run
@@ -128,6 +130,31 @@ that by the grid's error. All devices converge in FP32.
   (`braun="simss"`) is refused.
 - A device is solved again in FP64 where a step does not converge or the current differs by more
   than 1e-4 of its scale along the device.
+
+### Impedance
+
+`transient.py`'s `impedance` gives what `jaxdd.solve_impedance` does, for devices with everything
+above: `Y = dJ/dV` and `Z` at any voltages and frequencies, or what steps of `dt` in time would show.
+The steady states come from `transient.cu`, the response from `impedance.cu`. At 0 and 0.8 V, 21
+frequencies from 0.01 Hz to 100 MHz, on the RTX 4070 Ti SUPER (`bench_transients.py 4096 32
+--impedance`):
+
+| Input | Spectra/s, with the steady states | without | JAX solver, batch 32 | Error of Y: median, most |
+|---|---|---|---|---|
+| `zimt_tpv_light` | 35 000 | 45 000 | 485 | 4e-8, 3e-7 |
+| `zimt_trapfiles_photo_light`, charged levels, also at the interfaces | 29 000 | 37 000 | 348 | 7e-8, 2e-7 |
+| `zimt_ions_fast_light`, anions and cations | 8600 | 11 000 | 380 | 4e-8, 4e-7 |
+
+- The voltage drives the right contact alone and no row between has a right-hand side. The current at
+  the last interval is known once the elimination reaches it: one complex sweep per frequency, no
+  way back, nothing kept per point.
+- The sweep is in FP64, at 1/64 of the card's FP32 rate and still about as fast as the steady states.
+  In FP32 (`fine=False`) it is some 20 times faster, but the real part, a small conductance between
+  large ones, is off by up to 3 %. The steady states themselves may be in FP32.
+- At a contact that blocks, where the real part is 1e-5 S/m² and below, it differs from the JAX
+  solver's by up to 4e-8 S/m². There the kernel's grows with the frequency's square, as it has to,
+  and the JAX solver's does not.
+- There are no derivatives of the impedance in the parameters.
 
 ### Derivatives
 

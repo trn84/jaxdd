@@ -107,6 +107,7 @@ extern "C" __global__ void admittance(Args A) {
 #endif
   Side Ln, Lp;
   real hm = 0, epsm = 0, hi = h[0], Fnl = 0, Fpl = 0, at_x = 0;
+  bool deep_n = false, deep_p = false;                       // the last point below LEAST: this one tells the flux
   real J1 = 0, J3 = 0, J4 = 0, J5 = 0, J0 = 0;                 // the current over the last interval, as Jm
   cx J2 = 0;
 #if NIF
@@ -283,7 +284,7 @@ extern "C" __global__ void admittance(Args A) {
       // ---- the rows (Poisson, electrons, holes, ions) in (v, f, g, h), and the elimination
       const real sP = 1 / (fl + fu + (nd + pd + ions) * H), sH = H * sP, a00 = fl * sP, c00 = fu * sP;
       const real in = vol * fmin(1 / n, real(1e33)), ip = vol * fmin(1 / p, real(1e33)),
-                 dF = n > real(1e-20) ? (Fn - Fnl) / n : n0.F - Ln.F, dG = p > real(1e-20) ? (Fp - Fpl) / p : p0.F - Lp.F;
+                 dF = n > real(1e-20) && !deep_n ? (Fn - Fnl) / n : n0.F - Ln.F, dG = p > real(1e-20) && !deep_p ? (Fp - Fpl) / p : p0.F - Lp.F;
 #if STAT
       const real dS = SUM(n0) - SUM(Ln), dT = SUM(p0) - SUM(Lp);
 #else
@@ -459,7 +460,7 @@ extern "C" __global__ void admittance(Args A) {
       }
     }
     at_x += hi;
-    Fnl = Fn; Fpl = Fp; v0 = v1; f0 = f1; g0 = g1; Ln = n1; Lp = p1; hm = hi; epsm = S.eps;
+    Fnl = Fn; Fpl = Fp; deep_n = f0 + v0 + S.on < LEAST; deep_p = g0 - v0 - S.op < LEAST; v0 = v1; f0 = f1; g0 = g1; Ln = n1; Lp = p1; hm = hi; epsm = S.eps;
 #if STAT
     an0 = an1; ap0 = ap1;
 #endif

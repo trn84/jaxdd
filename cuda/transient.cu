@@ -73,6 +73,9 @@ struct Point {         // a warp's data at one point
   num e1[THREE][W];                    // ... over the step before
   float h[W], G[LIGHTS][W];            // interval, generation
   num m[4][THREE][W];                  // M's rows, s
+#if RECYCLE
+  real add[W];                         // the generation by the photons of the state before the step
+#endif
 #if NLEV
   real o[NLEV][W];                     // each level's occupation at the step's start
 #endif
@@ -119,7 +122,13 @@ struct LaneTan { double V[NPAR], ref[NPAR]; };               // of the internal 
 #define HAS(P_, a_) (((P_) >> (a_)) & 1u)
 constexpr __device__ int place(u32 bits, int a) { return a == 0 ? 0 : place(bits, a - 1) + (int)HAS(bits, a - 1); }  // among those with one
 #define EACH _Pragma("unroll") for (int a = 0; a < NPAR; ++a)
+#if STAT                                // ln N_c's derivative in run s_
+#define LNC(a_, s_) (HAS(P_LNC, a_) ? ds[(a_) * NSEG + (s_)].lnc : 0.f)
+#else
+#define LNC(a_, s_) real(0)
 #endif
+#endif
+static_assert(sizeof(Point) <= POINT, "transient.py reserves less than a point takes");
 #if LIGHTS > 1
 #define MADE(i_) (pt[i_].G[0][w] * at.G + pt[i_].G[1][w] * at.G2)
 #else
@@ -136,7 +145,8 @@ struct Args {
   const DDev* ddev; const DSeg* dseg; const DLevel* dlev; const float *dG, *dh; LaneTan* dlane; float *dV, *dJ;
   double* state;                       // 0, or room for each step's: impedance.cu's
   double* E; float* dE;                // RAD: what recombines directly, and what would in the dark, by step
-  int ndev, iters, maxit, pad;
+  const float* recycle;                // RECYCLE: which share of point j's photons point i takes, i first
+  int ndev, iters, maxit, own;         // own: a matrix for each device
 };
 
 // Point I_ at the start of the pass: as stored, or at a new step the last ones extrapolated
@@ -288,6 +298,73 @@ extern "C" __global__ void transients(Args A) {
       L.E[1] = L.E[0]; L.E[0] = e; L.Vint += (double)e;
     }
 
+#if RECYCLE
+    // The photons of the direct recombination in the state before the step, where they are absorbed: taken
+    // once for the step's iterations, and in the tangents' pass once more with their own tangents
+#if NPAR
+    real dadd[NP + 1][NPAR];
+#endif
+    if (moving && (fresh || tangents)) {
+      const float* const K = A.recycle + (A.own ? (size_t)L.dev * NP * NP : 0);
+      real em[NP + 1];
+#if NPAR
+      real de[NP + 1][NPAR], wide[NP + 1][NPAR];
+#endif
+      int from = NP + 1, to = 0;                               // the points that emit
+      Seg T = sg[0];
+      for (int i = 1, k = 0; i <= NP; ++i) {
+        while (i > T.end) T = sg[++k];
+        const real H = RIGHT(i) * pt[i].h[w] + LEFT(i) * pt[i - 1].h[w];
+        const double back_n = fresh ? 0.0 : (double)pt[i].e[1][w] + (double)pt[i].e[0][w], back_p = fresh ? 0.0 : (double)pt[i].e[2][w] - (double)pt[i].e[0][w];
+        const double tn = pt[i].f[w] + pt[i].v[w] + T.on - back_n, tp = pt[i].g[w] - pt[i].v[w] - T.op - back_p;
+#if STAT
+        const Band bn = band(tn - T.lnc), bp = band(tp - T.lnc);
+#else
+        constexpr Band bn = {0, 1, 1, 0}, bp = bn;
+#endif
+        const real np = expd(tn) * bn.g * expd(tp) * bp.g, ni2 = T.ni2 * bn.g * bp.g;
+        em[i] = H * T.kd * (np - ni2);
+        if (T.kd > 0) { from = min(from, i); to = i; }
+#if NPAR
+        if (tangents) EACH {
+          const DSeg& e = ds[a * NSEG + k];
+          const real nc = LNC(a, k), x0 = pt[i].x[a][0][w];
+          real dn = pt[i].x[a][1][w] + x0 - nc, dp = pt[i].x[a][2][w] - x0 - nc, l = 0;
+          if (HAS(P_BAND, a)) { dn += e.on; dp -= e.op; }
+          if (HAS(P_H, a)) {
+            const float* const at_ = A.dh + ((size_t)L.dev * NSPAN + place(P_H, a)) * (NP + 2) + i;
+            l = (at_[0] * RIGHT(i) * pt[i].h[w] + at_[-1] * LEFT(i) * pt[i - 1].h[w]) / H;
+          }
+          wide[i][a] = l;
+          de[i][a] = em[i] * l + H * ((HAS(P_KD, a) ? e.kd * (np - ni2) - T.kd * e.ni2 * bn.g * bp.g : real(0))
+                                      + T.kd * (np * (bn.s * dn + bp.s * dp + 2 * nc) + ni2 * (bn.u * dn + bp.u * dp)));
+        }
+#endif
+      }
+      for (int i = 1; i <= NP; ++i) {
+        const real H = RIGHT(i) * pt[i].h[w] + LEFT(i) * pt[i - 1].h[w];
+        const float* const row_ = K + (size_t)(i - 1) * NP - 1;
+        real sum = 0;
+#if NPAR
+        real ds_[NPAR];
+        EACH ds_[a] = 0;
+#endif
+        for (int j = from; j <= to; ++j) {
+          const real k = row_[j];
+          sum += k * em[j];
+#if NPAR
+          if (tangents) EACH ds_[a] += k * de[j][a];
+#endif
+        }
+        sum /= H;
+        if (fresh) pt[i].add[w] = sum;
+#if NPAR
+        if (tangents) EACH dadd[i][a] = ds_[a] / H - sum * wide[i][a];
+#endif
+      }
+    }
+#endif
+
     // ---- forward: assembly by intervals and the block elimination
     Seg S = sg[0];
 #if FIELD
@@ -341,6 +418,7 @@ extern "C" __global__ void transients(Args A) {
     Side Ln, Lp;
     real fum = 0;                                              // eps/h of the left interval, as fu
     real hm = 0, epsm = 0, dvm = 0, hi = pt[0].h[w], Dl = 0, Fnl = 0, Fpl = 0;  // the left interval's
+    bool deep_n = false, deep_p = false;                       // the last point below LEAST: this one tells the flux
     real ev0 = 0, ef0 = 0, eg0 = 0, dem = 0;
     // Neutral levels hold charge that Poisson does not see: the current changes along the device by
     // what they take, `held` up to a point; `mean` its average, as jaxdd averages the current
@@ -447,6 +525,17 @@ extern "C" __global__ void transients(Args A) {
       if (dead) { n0 = n1 = p0 = p1 = Side{}; }
       const double tn = f0 + v0 + S.on, tp = g0 - v0 - S.op;
       const real n = expd(tn) * an0.g, p = expd(tp) * ap0.g, ni2 = S.ni2 * an0.g * ap0.g, fu = dead ? real(0) : S.eps * ih, Dr = fu * (moving ? de : dv), Fn = n * n0.F, Fp = p * p0.F;
+#if RECYCLE
+      // Below equilibrium the photons are fewer than there. What that takes from a point fades out where a
+      // density is below what counts at all: it could only be met by a negative one
+      real add_ = moving && i > 0 ? pt[i].add[w] : real(0), add_n = 0, add_p = 0, left_ = 1;
+      if (add_ < 0) {
+        const real a_ = n / (n + D.floor), b_ = p / (p + D.floor);
+        left_ = a_ * b_; add_ *= left_; add_n = add_ * (a_ - 1); add_p = add_ * (b_ - 1);
+      }
+#else
+      constexpr real add_n = 0, add_p = 0;
+#endif
 #if NI
       Side q0[NI];
       Band iq0[NI];
@@ -505,11 +594,9 @@ extern "C" __global__ void transients(Args A) {
 #else
       constexpr real own_n = 0, own_p = 0;
 #endif
-#define LNC(a_, s_) (HAS(P_LNC, a_) ? ds[(a_) * NSEG + (s_)].lnc : 0.f)
 #else
       const real un_ = moving ? -n * expm1(-(ef0 + ev0)) : real(0), up_ = moving ? -p * expm1(-(eg0 - ev0)) : real(0);
       const real und_ = un_, upd_ = up_, kn_e = k_, kp_e = k_;
-#define LNC(a_, s_) real(0)
 #endif
       // The residuals' tangents (charge, electrons, holes) at the step's state and the old tangents: Xn
       // and Xp of ln n and ln p, Yn and Yp their last changes. A point's numbers are read at once and
@@ -531,6 +618,9 @@ extern "C" __global__ void transients(Args A) {
           Xn[a] = moving ? x1 + x0 : real(0); Xp[a] = moving ? x2 - x0 : real(0); Yn[a] = y1 + y0; Yp[a] = y2 - y0;
           if (HAS(P_H, a)) lam[a] = A.dh[((size_t)L.dev * NSPAN + place(P_H, a)) * (NP + 2) + i];
           gen[a] = HAS(P_GEN, a) ? made_by(A.dG + ((size_t)L.dev * NGEN + place(P_GEN, a)) * (NP + 2) * LIGHTS + i, at) * made : real(0);
+#if RECYCLE
+          if (moving && i > 0) gen[a] += dadd[i][a] * left_;
+#endif
         }
         EACH {
           const DSeg& e = ds[a * NSEG + si];
@@ -568,7 +658,7 @@ extern "C" __global__ void transients(Args A) {
           const real fp = Fp * (Xp[a] + mp) + p * (p0.c * g[a][2] - p0.e * (g[a][0] + jp));
 #endif
           if (i > 0) {
-            real k = kn_e * Xn[a] + kp_e * Xp[a] + 2 * k_ * nc - gen[a];
+            real k = (kn_e + add_n) * Xn[a] + (kp_e + add_p) * Xp[a] + 2 * k_ * nc - gen[a];
             const real eni2 = e.ni2 * an0.g * ap0.g;
 #if !FIELD
             if (HAS(P_KD, a)) k += e.kd * (n * p - ni2) - S.kd * eni2;
@@ -901,6 +991,9 @@ extern "C" __global__ void transients(Args A) {
 #endif
         real rise = expdiff(n, p, tn - an0.w, tp - ap0.w);                     // n - p, or its change over the step
         real net_n = MADE(i) * made - Rn, net_p = MADE(i) * made - Rp;
+#if RECYCLE
+        net_n += add_; net_p += add_; Rnn += add_n; Rpn += add_n; Rnp += add_p; Rpp += add_p;
+#endif
         if (moving) {
           const real un = n * gone_n, up = p * gone_p;
           rise = un - up; net_n -= dti * un; net_p -= dti * up; Rnn += dti * n * an0.s; Rpp += dti * p * ap0.s;
@@ -958,8 +1051,8 @@ extern "C" __global__ void transients(Args A) {
 #endif
         if (!poisson) {
           const real in = vol * fmin(1 / n, real(1e33)), ip = vol * fmin(1 / p, real(1e33)),
-                     dF = n > real(1e-20) ? (Fn - Fnl) / n : n0.F - Ln.F,
-                     dG = p > real(1e-20) ? (Fp - Fpl) / p : p0.F - Lp.F;
+                     dF = n > real(1e-20) && !deep_n ? (Fn - Fnl) / n : n0.F - Ln.F,
+                     dG = p > real(1e-20) && !deep_p ? (Fp - Fpl) / p : p0.F - Lp.F;
 #if STAT
           const real dS = SUM(n0) - SUM(Ln), dT = SUM(p0) - SUM(Lp);
 #else
@@ -1382,7 +1475,7 @@ extern "C" __global__ void transients(Args A) {
 #if NPAR || NI || NLEV || NIF
       at_x += hi;
 #endif
-      Dl = Dr; Fnl = Fn; Fpl = Fp;
+      Dl = Dr; Fnl = Fn; Fpl = Fp; deep_n = tn < LEAST; deep_p = tp < LEAST;
 #if STAT
       an0 = an1; ap0 = ap1;
 #endif
@@ -1609,7 +1702,14 @@ extern "C" __global__ void transients(Args A) {
       size = fmax(size, fabs(sv));
       if (!poisson) {
         const real ln = (real)(f + v + S.on), lp = (real)(g - v - S.op), dn = x1 + x0, dp = x2 - x0;
+#if RECYCLE
+        // Photons fall where hardly a minority was: such a density goes to its place at once, and a step is not
+        // done while one moves by more than e: the next one, and the tangents, start from it
+        const real sn = ln < lfl && dn > 0 ? log1p(dn) : dens_step(dn, ln < lfl), sp = lp < lfl && dp > 0 ? log1p(dp) : dens_step(dp, lp < lfl);
+        if (fmax(fabs(sn), fabs(sp)) > 1) size = fmax(size, real(1));
+#else
         const real sn = dens_step(dn, ln < lfl), sp = dens_step(dp, lp < lfl);
+#endif
         const real sf = sn == dn && sv == x0 ? x1 : sn - sv, sg_ = sp == dp && sv == x0 ? x2 : sp + sv;
         size = fmax(size, fmax(fabs(sn) * weight(ln, dn, sn, lfl, D.floor), fabs(sp) * weight(lp, dp, sp, lfl, D.floor)));
         pt[i].f[w] = f + (double)sf; pt[i].g[w] = g + (double)sg_;

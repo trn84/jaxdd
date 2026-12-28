@@ -125,6 +125,12 @@ that by the grid's error. All devices converge in FP32.
 - Devices with a second generation profile (`genProfile2`) take each step's factor of it from
   `program(..., G2=...)`, as `TVG.G2_frac`: a pulse of another light on a bias light, with derivatives,
   in steady states too.
+- `solve(..., recycle=K)` is photon recycling as `solve_transient` has it: `K` for all devices or one
+  matrix each (`jaxdd.recycling.device_kernel`), its product with the emission of the state before the
+  step taken once a step. In a film where it makes the light last 1.4 times as long the emission is
+  within 1e-7 of the JAX solver's, its derivatives within 2e-6. It costs: 2600 decays/s with 6
+  derivatives instead of 10 300. Where the photons fall on layers with hardly a minority, a step is
+  done only when those densities are at their place too.
 - A free end (`W_L` or `W_R` = `free`) has no contact: its last point's volume reaches to the surface,
   and that point recombines there by the surface's velocities. All devices of a call have the same
   ends free. No current flows, at any voltage, and there is no admittance. With both ends free nothing
@@ -234,6 +240,9 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
   point. The temperature moves `V_T` and with it every potential. In FP64 both agree with `jax.jvp` to
   1e-6, in FP32 to 4e-4 of a photocurrent for a thickness and to 1e-5 A/m² per kelvin (1e-2 of a
   photovoltage for a thickness).
+- What moves the contacts' densities loses more in FP32 under a forward voltage: at 0.6 V and 240 A/m²
+  the current's derivative in the temperature is off by 8e-3 of 0.2 A/m² per kelvin, that in `N_c` by
+  2e-2 of 0.6 A/m². `real="double"` has both to 1e-6 of the current.
 - For ions bounded by their sites, with the electrochemical flux in time, `jax.jvp` through the JAX
   solver differs by up to 1e-3 from the kernel's derivatives; finite differences of the JAX solver
   agree with the kernel's.

@@ -183,6 +183,7 @@ extern "C" __global__ void curves(Args A) {
 #endif
     Side Ln, Lp;
     real hm = 0, epsm = 0, dvm = 0, hi = pt[0].h[w], Dl = 0, Fnl = 0, Fpl = 0;  // the left interval's
+    bool deep_n = false, deep_p = false;                       // the last point below LEAST: this one tells the flux
     // The current, over three intervals: equal where the steps solve the linear system, and the
     // spread of the three is what FP32 left of that
     real Jm[3][6];
@@ -234,8 +235,8 @@ extern "C" __global__ void curves(Args A) {
         real N10 = 0, N11 = -1, N12 = 0, N20 = 0, N21 = 0, N22 = -1;
         if (!poisson) {                                        // else the quasi-Fermi levels are held
           const real in = vol / n, ip = vol / p, 
-                     dF = n > real(1e-20) ? (Fn - Fnl) / n : n0.F - Ln.F,
-                     dG = p > real(1e-20) ? (Fp - Fpl) / p : p0.F - Lp.F;
+                     dF = n > real(1e-20) && !deep_n ? (Fn - Fnl) / n : n0.F - Ln.F,
+                     dG = p > real(1e-20) && !deep_p ? (Fp - Fpl) / p : p0.F - Lp.F;
           real t = 1 / (n0.c + Ln.c + dRn * in + fabs(dF));
           a10 = Ln.e * t; a11 = Ln.c * t; c10 = n0.e * t; c11 = n0.c * t;
           N10 = (dF - (dRn - dRp) * in) * t; N11 = (dF - dRn * in) * t; N12 = -dRp * in * t;
@@ -295,7 +296,7 @@ extern "C" __global__ void curves(Args A) {
           Jm[k][3] = p * p0.F; Jm[k][4] = p * p0.c; Jm[k][5] = -p * p0.e;
         }
       }
-      Dl = Dr; Fnl = Fn; Fpl = Fp;
+      Dl = Dr; Fnl = Fn; Fpl = Fp; deep_n = tn < LEAST; deep_p = tp < LEAST;
       v0 = v1; f0 = f1; g0 = g1; Ln = n1; Lp = p1; hm = hi; dvm = dv; epsm = S.eps;
       if (i < NP) { hi = pt[i + 1].h[w]; if (last) S = sg[++si]; }
     }

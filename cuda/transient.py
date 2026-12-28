@@ -63,8 +63,8 @@ class Args(C.Structure):
                                           "V", "J", "its", "queue", "steps", "reg", "dreg", "ilev",
                                           "ipt", "dilev", "more", "dmore", "tab", "ddev", "dseg",
                                           "dlev", "dG", "dh", "dlane", "dV", "dJ", "state", "E",
-                                          "dE")] + [
-        (k, C.c_int) for k in ("ndev", "iters", "maxit", "pad")]  # fmt: skip
+                                          "dE", "recycle")] + [
+        (k, C.c_int) for k in ("ndev", "iters", "maxit", "own")]  # fmt: skip
 
 
 class SpectrumArgs(C.Structure):
@@ -639,6 +639,7 @@ def solve(c: dict, steps, gpu: Gpu, again=True, count=None, **options):
     FP64. `info`: the time, and with derivatives `dV` and `dJ`, devices x steps x parameters.
     `count`: the steps of each device, where they differ; `steps` and the results are then in one
     axis, one device after the other."""
+    recycle = options.get("recycle")
     V, J, its, info = one_pass(c, steps, gpu, count=count, **options)
     if count is None:
         left = rows = np.flatnonzero((its == 0).any(1))
@@ -651,7 +652,8 @@ def solve(c: dict, steps, gpu: Gpu, again=True, count=None, **options):
     if again and len(left):
         V[rows], J[rows], its[rows], more = one_pass(
             take(c, left), steps[rows], gpu, count=some,
-            **{**options, "real": "double", "iters": 2}
+            **{**options, "real": "double", "iters": 2,
+               **({"recycle": recycle[left]} if np.ndim(recycle) == 3 else {})}
         )  # fmt: skip
         info["seconds"] += more["seconds"]
         for k in info.keys() & {"dV", "dJ", "Y", *EMISSION}:
@@ -753,7 +755,7 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
              pack=False, stop="((size) < 1e-4)", spread=1e-4, poisson_tol="1e-2",
              regs=0, ease=4, easy=5, direct=30, hold=1e9, near=3e-4, wait=1, count=None,
              moves=None, debug=None, laps=None, over=0.0,
-             fine=True, ion_flux="electrochemical", emission=False):  # fmt: skip
+             fine=True, ion_flux="electrochemical", emission=False, recycle=None):  # fmt: skip
     """`solve` in one precision: a step not converged, and each one after it, has 0 Newton steps.
     With the derivatives (`compact`'s `tangents`): below the step size `near` the next Newton step
     takes them along, for a warp's lanes together: when 1 in `wait` of them is ready. `moves`:
@@ -763,7 +765,9 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
     their sites, `jaxdd.solve_transient`'s. `emission`: also each step's direct recombination,
     `info["emission"]` = the integral of k n p (1/(m² s)), and the voltage it implies,
     `info["implied_voc"]` (`jaxdd.solve_states`), 0 where a step did not converge; with
-    derivatives `info["demission"]` and `info["dimplied_voc"]`."""
+    derivatives `info["demission"]` and `info["dimplied_voc"]`. `recycle`: photon recycling as
+    `jaxdd.solve_transient` has it, a matrix over the interior points for all or one per device; it
+    does not move with the parameters."""
     if ion_flux not in ("electrochemical", "modified-drift"):
         raise ValueError(f"ion_flux {ion_flux!r}")
     sites = "reg" in c and bool(c["seg"]["ks0"].any() or c["seg"]["ks1"].any())
@@ -780,6 +784,10 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         raise ValueError(f"{len(steps)} steps for devices that take {count.sum()}")
     # The registers do not hold the tangents: what spills of 128 threads (192 without the traps'
     # memory) is what the L1 cache holds
+    if recycle is not None:
+        recycle = np.ascontiguousarray(recycle, "f4")
+        if recycle.shape not in ((P - 2, P - 2), (n, P - 2, P - 2)):
+            raise ValueError(f"recycle: {P - 2} x {P - 2} points, for all or for each device")
     steady, lights = not steps["t"].any(), c["G"].shape[1] // P
     if "G2" in steps.dtype.names and lights == 1:
         raise ValueError("G2: the devices have no second generation profile")
@@ -803,12 +811,20 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         f"-DDRIFT={int(sites and ion_flux == 'modified-drift')}",
         f"-DNLEV={NLEV}", f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
         f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DFREE={free}",
-        f"-DLIGHTS={lights}",
+        f"-DLIGHTS={lights}", f"-DRECYCLE={int(recycle is not None)}",
         f"-DSURF={int((c['dev']['S'][:, held] >= 0).any())}",
         f"-DFIELD={int('more' in c)}", f"-DNTAB={c['tab'].shape[1] if 'tab' in c else 0}",
     )  # fmt: skip
+    size = 4 if real == "float" else 8
+    three = 8 if pack else 3 * size
+    of_ion = 8 + size * (2 + 7 + species)
+    point = 32 * (24 + 3 * size + 4 + 4 * lights + 5 * three + NLEV * size
+                  + (recycle is not None) * size + species * of_ion
+                  + (species > 0) * regions * (3 + species) * size
+                  + (m > 0) * size * ((9 + 3 * species) * m + NLEV * (2 + m)))  # fmt: skip
     fn = gpu.function("transients", (
-        *shapes, f"-DREAL={real}", f"-DPOISSON_TOL={poisson_tol}", f"-DPACK={int(pack)}",
+        *shapes, f"-DPOINT={point}", f"-DREAL={real}", f"-DPACK={int(pack)}",
+        f"-DPOISSON_TOL={poisson_tol}",
         f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}", f"-DRAD={int(emission)}",
         f"-DEASE={ease}", f"-DEASY={easy}",
         f"-DDIRECT={direct}", f"-DHOLD={hold}", f"-DNEAR={near}", f"-DWAIT={wait}",
@@ -816,12 +832,6 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         *([f"-maxrregcount={regs}"] if regs else []),
         *([f"-DDEBUG={debug}"] if debug is not None else []),
         f"-DSTOP(size,s1,s2,it)=({stop} || {_ROUND_OFF})"), "transient.cu")  # fmt: skip
-    size = 4 if real == "float" else 8
-    three = 8 if pack else 3 * size
-    of_ion = 8 + size * (2 + 7 + species)
-    point = 32 * (24 + 3 * size + 8 + 5 * three + NLEV * size + species * of_ion
-                  + (species > 0) * regions * (3 + species) * size
-                  + (m > 0) * size * ((9 + 3 * species) * m + NLEV * (2 + m)))  # fmt: skip
     lanes = min(lanes * gpu.sms, -(-n // block) * block)
     lane = np.zeros(lanes, np.dtype([
         ("d", "f8", 6), ("f", f"f{size}", 6), ("i", "i4", 8), ("j", f"f{size}", 2),
@@ -855,9 +865,12 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
             p["E"] = gpu.put(np.zeros((len(steps), 2)))
             if m:
                 p["dE"] = gpu.put(np.zeros((len(steps), m, 2), "f4"))
+        if recycle is not None:
+            p["recycle"] = gpu.put(recycle)
         if laps is not None:
             p["state"] = gpu.alloc(len(steps) * (P - 1) * (3 + species) * 8)
-        args = Args(**{k: v.value for k, v in p.items()}, ndev=n, iters=iters, maxit=maxit)
+        args = Args(**{k: v.value for k, v in p.items()}, ndev=n, iters=iters, maxit=maxit,
+                    own=int(np.ndim(recycle) == 3))  # fmt: skip
         info = drain(gpu, fn, args, p["steps"], lanes, block, iters,
                      (1 + (m > 0)) * maxit * int(count.max()) * (n // lanes + 2))  # fmt: skip
         out = (gpu.get(p["V"], shape, "f8"), gpu.get(p["J"], shape, "f4"),

@@ -7,10 +7,13 @@ through the driver's own API (`libcuda`), both by ctypes: no compiler, no wheel 
 from __future__ import annotations
 
 import ctypes as C
+import functools
 import glob
 import os
 import site
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -120,7 +123,16 @@ def _nvrtc():
     return C.CDLL(os.environ.get("NVRTC", "libnvrtc.so"))
 
 
-def compile_cubin(options: list[str], file: str = "curve.cu") -> bytes:
+_COMPILING = threading.Lock()  # several cards that ask for the same kernel: compiled once
+
+
+def compile_cubin(options, file: str = "curve.cu") -> bytes:
+    with _COMPILING:
+        return _compiled(tuple(options), file)
+
+
+@functools.lru_cache(maxsize=64)
+def _compiled(options: tuple, file: str) -> bytes:
     rtc = _nvrtc()
     prog, size = C.c_void_p(), C.c_size_t()
     files = ("common.cu", *(("device.cu",) if file != "curve.cu" else ()), file)
@@ -140,7 +152,7 @@ def compile_cubin(options: list[str], file: str = "curve.cu") -> bytes:
 
 
 class Gpu:
-    """The first GPU by the driver's API."""
+    """A GPU by the driver's API, the first one without `ordinal`."""
 
     _V2 = ("cuMemAlloc", "cuMemFree", "cuMemcpyHtoD", "cuMemcpyDtoH")
 
@@ -169,12 +181,16 @@ class Gpu:
             self.cu.cuGetErrorString(e, C.byref(text))
             raise RuntimeError(f"{name}: {text.value.decode()}")
 
+    def enter(self):
+        """What this thread calls next is for this card."""
+        self("cuCtxSetCurrent", self.ctx)
+
     def function(self, name: str, options: tuple, file: str):
         """The kernel `name` of `file`, compiled once with these options and kept on the card."""
-        self("cuCtxSetCurrent", self.ctx)  # a thread of its own may be asking
+        self.enter()
         if (key := (name, options, file)) not in self.functions:
             mod, fn = C.c_void_p(), C.c_void_p()
-            self("cuModuleLoadData", C.byref(mod), compile_cubin(list(options), file))
+            self("cuModuleLoadData", C.byref(mod), compile_cubin(options, file))
             self("cuModuleGetFunction", C.byref(fn), mod, name.encode())
             self.functions[key] = fn
         return self.functions[key]
@@ -201,6 +217,44 @@ class Gpu:
         a = np.empty(shape, dtype)
         self("cuMemcpyDtoH", a.ctypes.data_as(C.c_void_p), p, C.c_size_t(a.nbytes))
         return a
+
+
+class Cards:
+    """Several GPUs in place of one, all there are without `gpus`: `run` gives each its share of
+    the devices, by its streaming multiprocessors, in a thread of its own."""
+
+    def __init__(self, gpus: list[Gpu] | None = None):
+        if gpus is None:
+            first, count = Gpu(), C.c_int()
+            first("cuDeviceGetCount", C.byref(count))
+            gpus = [first, *(Gpu(k) for k in range(1, count.value))]
+        self.gpus, self.sms = gpus, sum(g.sms for g in gpus)
+        self.name = " + ".join(g.name for g in gpus)
+
+    def shares(self, n: int) -> list[np.ndarray]:
+        """The devices of each card, in their order. Those of any stretch are spread over the cards:
+        neighbours may be alike, and take alike long."""
+        edges = np.cumsum([g.sms for g in self.gpus]) / self.sms
+        at = (np.arange(n) + 0.5) * 0.6180339887498949 % 1  # evenly from the first one on
+        card = np.minimum(np.searchsorted(edges, at, side="right"), len(edges) - 1)
+        return [np.flatnonzero(card == k) for k in range(len(edges))]
+
+    def run(self, n: int, one) -> list[tuple]:
+        """`(devices, one(gpu, devices))` of every card with a share of the `n` devices."""
+        jobs = [job for job in zip(self.gpus, self.shares(n), strict=True) if len(job[1])]
+        with ThreadPoolExecutor(len(jobs)) as pool:
+            done = list(pool.map(lambda job: one(*job), jobs))
+        return [(idx, out) for (_, idx), out in zip(jobs, done, strict=True)]
+
+
+def together(infos: list[dict]) -> dict:
+    """The numbers of several cards' `info` as one: the longest times, all steps and lanes."""
+    how = {"seconds": max, "spectra": max, "longest": max, "bytes": max, "steps": sum,
+           "lanes": sum, "again": sum}  # fmt: skip
+    out = {k: f([i[k] for i in infos]) for k, f in how.items() if k in infos[0]}
+    if "busy" in infos[0]:
+        out["busy"] = sum(i["busy"] * i["lanes"] for i in infos) / out["lanes"]
+    return out
 
 
 class Args(C.Structure):
@@ -287,10 +341,18 @@ class Kernel:
         return {**info, "bytes": size * (self.point + 768)}
 
 
-def solve(c: dict, gpu: Gpu, again=True, **options):
+def solve(c: dict, gpu: Gpu | Cards, again=True, **options):
     """`(J, iterations, info)` of `compact`'s devices, iterations 0 where not converged: in FP32
     (`one_pass`), and with `again` the devices with a voltage not converged, or whose current
-    differs along the device, once more in FP64."""
+    differs along the device, once more in FP64. `gpu`: one, or `Cards`."""
+    if isinstance(gpu, Cards):
+        n = len(c["dev"])
+        parts = gpu.run(n, lambda g, idx: solve(take(c, idx), g, again, **options))
+        J, its = (np.zeros((n, len(c["volt"])), a.dtype) for a in parts[0][1][:2])
+        for idx, (some, steps, _) in parts:
+            J[idx], its[idx] = some, steps
+        infos = [out[2] for _, out in parts]
+        return J, its, {**together(infos), "runs": [r for i in infos for r in i["runs"]]}
     J, its, info = one_pass(c, gpu, **{"scanit": 8, **options})
     left = np.flatnonzero((its == 0).any(1))
     info["again"] = len(left)
@@ -307,6 +369,7 @@ def one_pass(c: dict, gpu: Gpu, lanes=256, iters=8, maxit=60, scanit=60, block=1
     """`solve` in one precision, `lanes` per streaming multiprocessor. `options`: `Kernel`'s.
     The seconds are the kernels' and their launches', without the compilation and the copies to
     and from the card."""
+    gpu.enter()
     n, P = c["h"].shape
     nv = len(c["volt"])
     # The devices with ions first (those to be frozen for their start only), then the others

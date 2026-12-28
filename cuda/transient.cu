@@ -150,9 +150,13 @@ struct Args {
   int ndev, iters, maxit, own;         // own: a matrix for each device
 };
 
-// What a device carries from one step to the next, `STATE` numbers in one order, out of the lane or into it
-INL void pass(double*& z, double& x, bool in) { if (in) x = *z; else *z = x; ++z; }
-INL void pass(double*& z, float& x, bool in) { if (in) x = (float)*z; else *z = x; ++z; }
+// What a device carries from one step to the next, `STATE` numbers in one order, out of the lane or into
+// it; without `z` the lane's become 0
+template <class T> INL void pass(double*& z, T& x, bool in) {
+  if (!z) { x = 0; return; }
+  if (in) x = (T)*z; else *z = x;
+  ++z;
+}
 INL void carry(double* z, bool in, Lane& L, LaneTan* tan, Point* pt, IPoint* it_, int w) {
   pass(z, L.Vint, in); pass(z, L.Vref, in); pass(z, L.was, in);
 #if NI
@@ -257,6 +261,7 @@ extern "C" __global__ void transients(Args A) {
 #if NPAR
         EACH A.dlane[id].V[a] = A.dlane[id].ref[a] = 0;
 #endif
+        if (A.last) carry(0, true, L, TAN_, pt, IT_, w);       // else levels it lacks keep another's
         const float *h = A.h + (size_t)d * (NP + 2), *G = A.G + (size_t)d * (NP + 2) * LIGHTS;
         double x = 0;
 #if FREE                                                       // near the splitting in this light, as n p ~ G,

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation"))
 import numpy as np
 from bench import V, variant_setups
 from hard import hard_setups
-from kernel import Gpu, compact, solve, take
+from kernel import Cards, Gpu, compact, solve, take
 
 from jaxdd.batch import prepare, solve_batch
 from jaxdd.device import build_device
@@ -35,6 +35,7 @@ def main() -> None:
     p.add_argument("--hard", action="store_true")
     p.add_argument("--double", action="store_true")
     p.add_argument("--no-jax", action="store_true")
+    p.add_argument("--cards", action="store_true", help="on all GPUs together")
     p.add_argument("--lanes", type=int, default=256, help="per streaming multiprocessor")
     p.add_argument("--regs", type=int, default=0, help="the registers of a thread at most")
     p.add_argument("--iters", type=int, help="Newton steps of a lane per launch")
@@ -48,7 +49,7 @@ def main() -> None:
     c = {k: parts[0][k] if k == "volt" else np.concatenate([q[k] for q in parts]) for k in parts[0]}
     print(f"{a.distinct} devices built in {time.perf_counter() - t:.0f} s")
 
-    gpu = Gpu()
+    gpu = Cards() if a.cards else Gpu()
     many = take(c, np.resize(np.arange(a.distinct), a.curves))
     options = {"lanes": a.lanes, "regs": a.regs, "iters": a.iters or (2 if a.double else 8),
                "real": "double" if a.double else "float"}  # fmt: skip

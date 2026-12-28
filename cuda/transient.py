@@ -9,7 +9,7 @@ import time
 from typing import NamedTuple
 
 import numpy as np
-from kernel import _ROUND_OFF, KNOWN, MU0, N0, Gpu, Q, drain
+from kernel import _ROUND_OFF, KNOWN, MU0, N0, Cards, Gpu, Q, drain, together
 
 SEG = np.dtype([("on", "f8"), ("op", "f8")]
                + [(k, "f4") for k in ("mun", "mup", "eps", "kd", "ni2", "dop")]
@@ -692,35 +692,73 @@ def state_of(b: dict, c: dict, state) -> np.ndarray:
     return np.concatenate(out, 1)
 
 
-def solve(c: dict, steps, gpu: Gpu, again=True, count=None, **options):
+def solve(c: dict, steps, gpu: Gpu | Cards, again=True, count=None, **options):
     """`(V_ext, J_ext, Newton steps, info)`, devices x steps: in FP32 (`one_pass`), and with `again`
     the devices with a step not converged, or whose current differs along the device, once more in
     FP64. `info`: the time, and with derivatives `dV` and `dJ`, devices x steps x parameters.
     `count`: the steps of each device, where they differ; `steps` and the results are then in one
-    axis, one device after the other."""
-    recycle = options.get("recycle")
+    axis, one device after the other. `gpu`: one, or `Cards`."""
+    if isinstance(gpu, Cards):
+        return _on_cards(c, steps, gpu, again, count, options)
     V, J, its, info = one_pass(c, steps, gpu, count=count, **options)
     if count is None:
-        left = rows = np.flatnonzero((its == 0).any(1))
-        some = None
+        left = np.flatnonzero((its == 0).any(1))
     else:
-        device = np.repeat(np.arange(len(count)), count)
-        left = np.unique(device[its == 0])
-        rows, some = np.flatnonzero(np.isin(device, left)), np.asarray(count)[left]
+        left = np.unique(np.repeat(np.arange(len(count)), count)[its == 0])
     info["again"] = len(left)
     if again and len(left):
-        V[rows], J[rows], its[rows], more = one_pass(
-            take(c, left), steps[rows], gpu, count=some,
-            **{**options, "real": "double", "iters": 2,
-               **({"recycle": recycle[left]} if np.ndim(recycle) == 3 else {}),
-               **({} if options.get("initial") is None else {"initial": options["initial"][left]})}
-        )  # fmt: skip
-        info["seconds"] += more["seconds"]
-        for k in info.keys() & {"dV", "dJ", "Y", *EMISSION}:
-            info[k][rows] = more[k]
-        if "final" in info:
-            info["final"][left] = more["final"]
+        rows, some, own = _of(left, count, options)
+        *more, fine = one_pass(take(c, left), steps[rows], gpu, count=some,
+                               **{**own, "real": "double", "iters": 2})  # fmt: skip
+        info["seconds"] += fine["seconds"]
+        _filled((V, J, its), info, left, rows, more, fine)
     return V, J, its, info
+
+
+def _of(devices, count, options: dict) -> tuple:
+    """Of some devices: their rows of the steps, their `count` and their options."""
+    own = dict(options)
+    if np.ndim(own.get("recycle")) == 3:
+        own["recycle"] = own["recycle"][devices]
+    if own.get("initial") is not None:
+        own["initial"] = own["initial"][devices]
+    if count is None:
+        return devices, None, own
+    mine = np.zeros(len(count), bool)
+    mine[devices] = True
+    return np.flatnonzero(np.repeat(mine, count)), np.asarray(count)[devices], own
+
+
+def _filled(out: tuple, info: dict, devices, rows, some: tuple, own: dict) -> None:
+    """Some devices' results in their places among all."""
+    for a, b in zip(out, some, strict=True):
+        a[rows] = b
+    for k in info.keys() & {"dV", "dJ", "Y", *EMISSION}:
+        info[k][rows] = own[k]
+    if "final" in info:
+        info["final"][devices] = own["final"]
+
+
+def _on_cards(c: dict, steps, cards: Cards, again, count, options: dict):
+    """`solve` on several cards, all with the same kernels."""
+    n = len(c["dev"])
+    if "ddev" in c:
+        options = {**options, "moves": options.get("moves") or _moves(c)}
+
+    def one(gpu, idx):
+        rows, some, own = _of(idx, count, options)
+        return rows, solve(take(c, idx), steps[rows], gpu, again, some, **own)
+
+    parts = cards.run(n, one)
+    _, (*first, info) = parts[0][1]
+    out = tuple(np.zeros((len(steps), *a.shape[1:]), a.dtype) for a in first)
+    total = together([done[-1] for _, (_, done) in parts])
+    for k in info.keys() & {"dV", "dJ", "Y", "final", *EMISSION}:
+        size = n if k == "final" else len(steps)
+        total[k] = np.zeros((size, *info[k].shape[1:]), info[k].dtype)
+    for idx, (rows, (*some, own)) in parts:
+        _filled(out, total, idx, rows, some, own)
+    return *out, total
 
 
 def _emitted(c: dict, E, dE, device) -> dict:
@@ -760,7 +798,7 @@ def _spectra(gpu: Gpu, p: dict, laps, dt, shapes, shape, info, real="float", blo
     return Y
 
 
-def impedance(c: dict, frequencies, voltages, gpu: Gpu, dt=None, G=1.0, **options):
+def impedance(c: dict, frequencies, voltages, gpu: Gpu | Cards, dt=None, G=1.0, **options):
     """`(Z, Y, J, converged, info)` of `compact`'s devices, as `jaxdd.solve_impedance` gives them:
     at the internal voltages `voltages` (V; one for all, or devices x voltages) and `frequencies`
     (Hz), in the light `G`; `Z` and `Y` devices x voltages x frequencies. `dt`: what steps of `dt`

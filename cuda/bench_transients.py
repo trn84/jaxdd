@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "validation"))
 import jax
 import jax.numpy as jnp
 import numpy as np
-from kernel import Gpu
+from kernel import Cards, Gpu
 from transient import compact, impedance, program, solve, take
 from transient_bench import variant_setups  # validation's
 
@@ -161,9 +161,10 @@ def main() -> None:
     p.add_argument("--regs", type=int, default=0, help="the registers of a thread at most")
     p.add_argument("--derivatives", action="store_true", help="in PARAMETERS; few `distinct`")
     p.add_argument("--impedance", action="store_true", help="at 0 and 0.8 V")
+    p.add_argument("--cards", action="store_true", help="on all GPUs together")
     p.add_argument("--case", action="append", help=f"of {', '.join(CASES)}, or tests/data's")
     a = p.parse_args()
-    gpu = Gpu()
+    gpu = Cards() if a.cards else Gpu()
     for case in a.case or CASES:
         steady = case == "steady"
         setups = variant_setups(CASES[1] if steady else case, a.distinct)

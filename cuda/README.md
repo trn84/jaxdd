@@ -258,10 +258,18 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
   `real="double"` has them to the end.
 - Not possible are derivatives in the light of single steps or in their voltages.
 
+## Several GPUs
+
+`Cards()` (`kernel.py`) in place of `Gpu()` is all GPUs of the machine as one, for `solve` of both
+modules and `impedance`: each card gets devices in proportion to its streaming multiprocessors, those of
+any stretch spread over all cards, and a thread that solves them there, those left for FP64 too. The
+benchmarks take `--cards`. A kernel is compiled once for all. The results are the same bit by bit as on
+one card, tested with three instances of one GPU; with more than one GPU it has not run.
+
 ## What it does not do
 
 `curve.cu`, the faster one for J-V curves with alike anions and cations, has no other statistics than
 Boltzmann's, ions bounded by their sites, charged traps, trap levels, interface traps, finite surface
 recombination, free ends, rates in the field, Auger recombination, several ion regions, ions up to a
 contact, series resistance (`external_voltages` gives its curves' from the currents) or derivatives:
-`transient.cu` has. Neither runs on several GPUs.
+`transient.cu` has.

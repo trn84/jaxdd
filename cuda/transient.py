@@ -15,7 +15,7 @@ SEG = np.dtype([("on", "f8"), ("op", "f8")]
                + [(k, "f4") for k in ("mun", "mup", "eps", "kd", "ni2", "dop")]
                + [("end", "i4"), ("ion", "i4")])  # fmt: skip
 SEG_IONS = np.dtype([*((k, SEG[k]) for k in SEG.names), ("mu0", "f4"), ("mu1", "f4"),
-                     ("pad", "f4", 2)])  # fmt: skip
+                     ("ks0", "f4"), ("ks1", "f4")])  # fmt: skip
 #: `Seg` with ions, and with another statistics than Boltzmann's (`STAT` in the kernel)
 STATISTICS = ("boltzmann", "blakemore", "fermi-dirac")
 #: The rates that follow the field, and Auger's (`More` in the kernel), `x_` before the names among
@@ -43,7 +43,7 @@ DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR"
                + [("first", "i4"), ("count", "i4")])  # fmt: skip
 #: The derivatives in one parameter; `_r`: relative to the field itself
 DSEG = np.dtype([(k, "f4") for k in ("on", "op", "mun_r", "mup_r", "eps_r", "kd", "ni2", "dop")])
-DSEG_IONS = np.dtype([*((k, "f4") for k in DSEG.names), ("mu0_r", "f4"), ("mu1_r", "f4")])
+DSEG_IONS = np.dtype([(k, "f4") for k in (*DSEG.names, "mu0_r", "mu1_r", "ks0_r", "ks1_r")])
 DLEVEL = np.dtype([(k, "f4") for k in ("cn", "cp", "cn0", "cp0", "nt")])
 DDEV = np.dtype([(k, "f4") for k in ("v0", "vL", "lnL", "lpL", "lnR", "lpR", "R", "Gsh", "vol_r",
                                      "jn_r")] + [("S_r", "f4", 4)])  # fmt: skip
@@ -149,6 +149,8 @@ def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, d
         dev |= _region_fields(b, xp, regions)
         for place, kind in enumerate(sorted({kind for kind, _ in regions})):
             seg[f"mu{place}"] = g(("mu_a", "mu_c")[kind]) / MU0
+            sites = "ac"[kind] + "_inv"  # 1/N_max
+            seg[f"ks{place}"] = g("ion", sites) * N0 if sites in b["ion"] else xp.zeros((n, P))
     return seg, lev, dev, {"h": g("h"), "G": g("G") / N0}
 
 
@@ -290,7 +292,8 @@ def layout(b: dict, tangents: list[dict] = ()) -> Layout:
 
 
 def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np.ndarray]:
-    if extra := set(b["s"]) - KNOWN - {"tq", "tcwe", "ti", "ct", "stat"} - FIELD_KEYS:
+    here = {"tq", "tcwe", "ti", "ct", "stat", "a_inv", "c_inv"}
+    if extra := set(b["s"]) - KNOWN - here - FIELD_KEYS:
         raise ValueError(f"not in the prototype: {sorted(extra)}")
     if np.any(np.asarray(b["free"], dtype=float) > 0):
         raise ValueError("not in the prototype: free ends")
@@ -638,6 +641,7 @@ def _moves(c: dict) -> dict:
     if "dreg" in c:
         p["P_ION"] = sum(1 << int(a) for a in np.flatnonzero(c["dreg"].any((0, 2))))
         p["P_MUI"] = bits(seg, "mu0_r", "mu1_r")
+        p["P_SITE"] = bits(seg, "ks0_r", "ks1_r")
     if "dmore" in c:
         p["P_MORE"] = bits(c["dmore"], *DMORE.names)
     if "dilev" in c:
@@ -651,13 +655,17 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
              pack=False, stop="((size) < 1e-4)", spread=1e-4, poisson_tol="1e-2",
              regs=0, ease=4, easy=5, direct=30, hold=1e9, near=3e-4, wait=1, count=None,
              moves=None, debug=None, laps=None, over=0.0,
-             fine=True):  # fmt: skip
+             fine=True, ion_flux="electrochemical"):  # fmt: skip
     """`solve` in one precision: a step not converged, and each one after it, has 0 Newton steps.
     With the derivatives (`compact`'s `tangents`): below the step size `near` the next Newton step
     takes them along, for a warp's lanes together: when 1 in `wait` of them is ready. `moves`:
     those of a `Layout`, so that all batches of the structure share one compilation. `laps`: also
     `info["Y"]`, each steady state's `dJ/dV` at these `iω` (`impedance`; `over`: its `dt`), in FP64
-    with `fine`: in FP32 its real part is off by up to 3 %."""
+    with `fine`: in FP32 its real part is off by up to 3 %. `ion_flux`: that of ions bounded by
+    their sites, `jaxdd.solve_transient`'s."""
+    if ion_flux not in ("electrochemical", "modified-drift"):
+        raise ValueError(f"ion_flux {ion_flux!r}")
+    sites = "reg" in c and bool(c["seg"]["ks0"].any() or c["seg"]["ks1"].any())
     n, P, NLEV, shape = len(c["dev"]), c["h"].shape[1], c["lev"].shape[2], steps.shape
     pack, own = pack and real == "float", _moves(c)
     m = own["NPAR"]
@@ -679,7 +687,8 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         raise ValueError("the admittance is that of steady states")
     shapes = (
         f"-arch={gpu.arch}", "-use_fast_math", f"-DNP={P - 2}", f"-DNSEG={c['seg'].shape[1]}",
-        f"-DSTAT={c['stat'][0]}",
+        f"-DSTAT={c['stat'][0]}", f"-DSITES={int(sites)}",
+        f"-DDRIFT={int(sites and ion_flux == 'modified-drift')}",
         f"-DNLEV={NLEV}", f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
         f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DSURF={int((c['dev']['S'] >= 0).any())}",
         f"-DFIELD={int('more' in c)}", f"-DNTAB={c['tab'].shape[1] if 'tab' in c else 0}",

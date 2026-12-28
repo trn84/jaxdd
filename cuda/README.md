@@ -82,8 +82,8 @@ and a shunt, and at the open circuit; any number of trap levels in the bulk and 
 neutral or charged, whose occupation follows in time; contacts with a finite surface recombination,
 for extraction alone or in both directions; Blakemore's and Fermi and Dirac's statistics; Auger
 recombination, field-dependent mobilities, Langevin's rate in the field, Braun's dissociation; mobile
-anions, cations or both, alike or not, in one region or several, also up to a contact. 400 points, on
-the RTX 4070 Ti SUPER:
+anions, cations or both, alike or not, in one region or several, also up to a contact, bounded by
+their sites or not. 400 points, on the RTX 4070 Ti SUPER:
 
 | Input, 256 variants | Steps | Kernel, devices/s | JAX solver, batch 256 | Error at most |
 |---|---|---|---|---|
@@ -116,6 +116,12 @@ that by the grid's error. All devices converge in FP32.
 - An ion's row is the sum of the rows from its region's start, in FP64: what all points up to there
   have gained is the flux beyond, and the last row holds the number. `program(..., frozen=...)`
   marks steps that hold the ions where they are (`fixIons`), after one at the pre-bias.
+- Ions bounded by their sites (`N_max_anion`, `N_max_cation`) have their quasi-Fermi logarithm as the
+  unknown, as the carriers of another statistics do, and either flux of `solve_transient`
+  (`ion_flux`). Transients and J-V curves are as close to the JAX solver's as without sites, the
+  impedance to 4e-7. With `ion_flux="modified-drift"` and less than half as many free sites as ions
+  some steps have no solution: the old densities, scaled to keep the ions' number, leave no room. With
+  the electrochemical flux none fails, even with one site in fifty free.
 - An interface's levels couple its two points: the rows of these two points alone have full blocks.
   Of 512 devices with 1e12 to 1e17 such traps per m² of any kind none fails.
 - A finite surface recombination is a factor on the contact's flux, `S/(g·B + S)`: no new unknown, and
@@ -209,8 +215,8 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 
 ## What it does not do
 
-Refused with an error by both kernels: free surfaces and ions bounded by their sites. `curve.cu`, the
+Refused with an error by both kernels: free surfaces. `curve.cu`, the
 faster one for J-V curves with alike anions and cations, has no other statistics than Boltzmann's,
-charged traps, trap levels, interface traps, finite surface recombination, rates in the field, Auger
+ions bounded by their sites, charged traps, trap levels, interface traps, finite surface recombination, rates in the field, Auger
 recombination, several ion regions, ions up to a contact, series resistance (`external_voltages`
 gives its curves' from the currents) or derivatives: `transient.cu` has. Neither runs on several GPUs.

@@ -48,7 +48,7 @@ INL void bern(real x, real& B, real& Bm, real& dB, real& dBm) {
 // the near end alone by F - c = -o, which the difference loses where the far end is far above.
 struct Side {
   real F, c, e, o;
-#if STAT
+#if STAT || SITES
   real S;                              // the row's sum, F by Boltzmann's statistics
 #endif
 };

@@ -18,7 +18,7 @@ struct Seg {           // a run of points with one material; point i's own value
   int end, ion;        // the last point of the run; its regions of mobile ions, and from bit 16 on
                        // the interface with traps after it, counted from 1
 #if NI
-  float mui[2], pad[2];
+  float mui[2], ks[2];                 // ks: N0 over the density of the ions' sites, 0 without a bound
 #endif
 #if STAT
   double lnc;          // ln(N_c/N0)
@@ -69,7 +69,7 @@ struct DLevel { float cn, cp, cn0, cp0, nt; };
 struct DDev { float v0, vL, lnL, lpL, lnR, lpR, R, Gsh, vol_r, jn_r, S_r[4]; };
 struct DILevel { float cn, cp, e[2], c[2], nt; };
 #if NI
-struct DSegIon : DSeg { float mui_r[2]; };
+struct DSegIon : DSeg { float mui_r[2], ks_r[2]; };
 #define DSeg DSegIon
 #endif
 struct Step { double t, V; float G; int flags; };       // flags: OC, RELATIVE to the last open circuit's voltage, JUMP
@@ -170,13 +170,77 @@ INL real bend(double eta_, const Band& b, real d) {
   return d * S * (real(1.5046) * z1 / l - real(0.25) / at + q * z1 - S);
 #endif
 }
+#endif
+#if STAT || SITES
 // The sides of an interval, whose flux has the steps of eta in x: from the ends' own derivatives
 INL void degenerate(const Band& l, const Band& r, Side& L, Side& R) {
   L.S = L.F * l.s + L.e * (r.s - l.s); L.o += l.u * (L.F - L.e); L.c -= L.e * r.u; L.e *= r.s;
   R.S = R.F * r.s + R.e * (r.s - l.s); R.c -= R.e * l.u; R.e *= l.s;
 }
-#else
+#endif
+#if !STAT
 #define SUM(X_) (X_).F
+#endif
+
+#if NI
+// Mobile ions. With SITES (Fermi's integral of order -1) a density is e^eta/(1 + k e^eta), h the
+// quasi-Fermi logarithm as the carriers' with another statistics: `Band` is the same, s = g the free
+// sites' share. `gained`: 1 - n_old/n where eta was d less, `kept` the rest, `slope` what s was then
+#if SITES
+#define SUMQ(X_) (X_).S
+INL Band filled(double eta, real ks) {
+  const real k = ks * expd(eta);
+  Band b;
+  b.g = b.s = 1 / (1 + k); b.u = k * b.g; b.w = log1p(k);
+  return b;
+}
+INL real kept(const Band& b, real d) { return 1 / (b.u + b.g * exp(clamp(d, 80))); }
+INL real gained(const Band& b, real d) { return b.g * expm1(clamp(d, 80)) * kept(b, d); }
+INL real slope(const Band& b, real d) { return b.g / (b.g + b.u * exp(clamp(-d, 80))); }
+#else
+#define SUMQ(X_) (X_).F
+INL constexpr Band filled(double, real) { return {0, 1, 1, 0}; }
+INL real kept(const Band&, real d) { return exp(-d); }
+INL real gained(const Band&, real d) { return -expm1(-d); }
+INL real slope(const Band&, real) { return 1; }
+#endif
+// The flux over an interval, over the density at its left end, x the potential's step for the ion and d
+// that of h; `by`: the derivatives in ln ks at either end. DRIFT: the drift modified at a constant
+// diffusivity, Boltzmann's flux of x/y and d/y with y = (step of eta)/(step of ln n), where `drift`
+INL void flow(real x, real d, real g, const Band& l, const Band& r, bool alike, bool drift, Side& L, real* by) {
+  Side R;
+  by[0] = by[1] = 0;
+#if !SITES
+  edge(x, d, g, L, R);
+#else
+  const real t = clamp(x + d, 80), em = expm1(t);
+  if (!DRIFT || !drift) {
+    edge(x - (alike && fabs(t) < 1 ? log1p(l.u * em) : r.w - l.w), d, g, L, R);
+    by[0] = l.u * (L.e - L.F); by[1] = -L.e * r.u;
+    degenerate(l, r, L, R);
+    return;
+  }
+#if DRIFT
+  real iy, g0, g1, ln;                                         // 1/y and its logarithm's slopes in eta, less
+  // n_r/n_l - 1: with hardly a site free the step of ln n is far below eta's, whose difference has none of it
+  const real rise = l.g * em / (l.g + l.u * (em + 1));
+  if (alike && fabs(t) < real(0.05)) {
+    const real f = exp(real(0.5) * t), s = l.g / (l.g + l.u * f), u = 1 - s, k = u * (1 - 2 * u) * t * real(1.0 / 12);
+    ln = log1p(rise);
+    iy = fabs(t) < real(1e-4) ? s : ln / t; g1 = real(0.5) * u + k; g0 = k - real(0.5) * u;
+    by[0] = -u;
+  } else {
+    ln = alike && rise > real(-0.5) ? log1p(rise) : x + d - (r.w - l.w);
+    if (!alike && fabs(ln) < real(1e-5)) { iy = sqrt(l.g * r.g); g1 = real(0.25) * (l.u + r.u); g0 = -g1; by[0] = 2 * g0; }
+    else { iy = ln / t; g1 = (iy - r.s) / ln; g0 = (iy - l.s) / ln; by[0] = l.u / ln; by[1] = -r.u / ln; }
+  }
+  edge(x * iy, d * iy, g, L, R);
+  const real K = (L.c * d + L.e * x) * iy;
+  by[0] = by[0] * K - L.F * l.u; by[1] *= K;
+  L.S = L.F * l.s - K * (g1 - g0); L.o = L.o * iy + g0 * (L.F * ln - K); L.c = L.c * iy - K * g1; L.e = L.e * iy - K * g1;
+#endif
+#endif
+}
 #endif
 
 #if FIELD

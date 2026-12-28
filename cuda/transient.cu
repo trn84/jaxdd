@@ -46,7 +46,8 @@
 // parameter); the rest costs nothing.
 //
 // Compiled with NP, NSEG, NLEV (trap levels), ION_A and ION_C (1: mobile anions, cations), NREG (their
-// regions), NIF, NILEV, SURF, FIELD, NTAB, STAT (the statistics, device.cu), REAL, POISSON_TOL, STOP, SPREAD,
+// regions), NIF, NILEV, SURF, FIELD, NTAB, STAT (the statistics, device.cu), SITES (1: ions bounded by
+// theirs) and DRIFT (their flux, device.cu), REAL, POISSON_TOL, STOP, SPREAD,
 // PACK, STEADY (1: no step has a time); DIRECT and HOLD (the
 // steps after which a device's start begins anew, slowly, and its first 1/dt), EASE and EASY (how many
 // steps ease the ions' start, and by how much); NPAR and, with it, P_BAND .. P_MUI, NEAR (the step size
@@ -205,7 +206,10 @@ extern "C" __global__ void transients(Args A) {
         const Seg* sg = A.seg + (size_t)d * NSEG;
         for (int i = 1, si = 0; i <= NP; ++i) {
           while (i > sg[si].end) ++si;
-          SPECIES if (IN(sg[si].ion, s_)) pt[i].q[s_][w] = A.reg[(size_t)d * NREG + REGION(sg[si].ion, s_)].lc - Z(s_) * pt[i].v[w];
+          SPECIES if (IN(sg[si].ion, s_)) {
+            const Reg& R = A.reg[(size_t)d * NREG + REGION(sg[si].ion, s_)];
+            pt[i].q[s_][w] = R.lc - log1p(-(double)fmin(R.cref * sg[si].ks[s_], 0.99f)) - Z(s_) * pt[i].v[w];
+          }
         }
         for (int r = 0; r < NREG; ++r) L.dil[r] = 0;
 #endif
@@ -302,7 +306,7 @@ extern "C" __global__ void transients(Args A) {
     double qk[NI], qv[NI];                                     // sums over the region that all but cancel
     SPECIES { qk[s_] = qv[s_] = 0; for (int c = 0; c < NU; ++c) qa[s_][c] = 0; }
     double hq0[NI], hq1[NI];
-    real eq0[NI], Jq[3][NI][3];
+    real eq0[NI], Jq[3][NI][4];
         SPECIES { hq0[s_] = 0; eq0[s_] = 0; }
 #endif
 #if STAT
@@ -413,12 +417,16 @@ extern "C" __global__ void transients(Args A) {
       const double tn = f0 + v0 + S.on, tp = g0 - v0 - S.op;
       const real n = expd(tn) * an0.g, p = expd(tp) * ap0.g, ni2 = S.ni2 * an0.g * ap0.g, fu = S.eps * ih, Dr = fu * (moving ? de : dv), Fn = n * n0.F, Fp = p * p0.F;
 #if NI
-      Side q0[NI], q1[NI];
-      real den[NI], Fq[NI];
+      Side q0[NI];
+      Band iq0[NI];
+      real den[NI], Fq[NI], by_s[NI][2];
       SPECIES {
-        den[s_] = IN(S.ion, s_) && i ? fmax(expd(hq0[s_] + Z(s_) * v0), real(1e-25)) : real(0);
-        if (ON(S.ion, s_) && !frozen) edge(Z(s_) * dv, (real)(hq1[s_] - hq0[s_]), (moving ? S.mui[s_] : 1.f) * ih, q0[s_], q1[s_]);
-        else q0[s_].F = q0[s_].c = q0[s_].e = q0[s_].o = q1[s_].F = q1[s_].c = q1[s_].e = 0;
+        const float ks1 = last && i < NP ? sg[si + 1].ks[s_] : S.ks[s_];
+        iq0[s_] = filled(hq0[s_] + Z(s_) * v0, S.ks[s_]);
+        den[s_] = IN(S.ion, s_) && i ? fmax(expd(hq0[s_] + Z(s_) * v0) * iq0[s_].g, real(1e-25)) : real(0);
+        if (ON(S.ion, s_) && !frozen)
+          flow(Z(s_) * dv, (real)(hq1[s_] - hq0[s_]), (moving ? S.mui[s_] : 1.f) * ih, iq0[s_], filled(hq1[s_] + Z(s_) * v1, ks1), ks1 == S.ks[s_], moving, q0[s_], by_s[s_]);
+        else { q0[s_] = Side{}; by_s[s_][0] = by_s[s_][1] = 0; }
         Fq[s_] = den[s_] * q0[s_].F;
       }
 #endif
@@ -836,16 +844,18 @@ extern "C" __global__ void transients(Args A) {
         }
         real ions = 0;                                         // their densities
 #if NI
-        real gain[NI];                                         // the density's change over the step
+        real gain[NI], old_[NI], ds_[NI];                      // the density's change over the step, what it was, its slope
+        SPECIES old_[s_] = ds_[s_] = 0;
         SPECIES if (IN(S.ion, s_)) {
-          const real dl = eq0[s_] + Z(s_) * ev0, D_ = L.dil[REGION(S.ion, s_)] * den[s_] * exp(-dl);
-          const real u = -den[s_] * expm1(-dl);
+          const real dl = eq0[s_] + Z(s_) * ev0, u = den[s_] * gained(iq0[s_], dl);
+          old_[s_] = den[s_] * kept(iq0[s_], dl); ds_[s_] = den[s_] * iq0[s_].s;
+          const real D_ = L.dil[REGION(S.ion, s_)] * old_[s_];
           gain[s_] = moving || frozen ? u - D_ : den[s_] - rg[REGION(S.ion, s_)].cref;
-          ions += den[s_];
+          ions += ds_[s_];
           if (moving) { rise += Z(s_) * u; held += Z(s_) * vol * dti * D_; }
         }
         if (!moving) rise += NI == 2 && IN(S.ion, 0) && IN(S.ion, NI - 1)
-          ? expdiff(den[0], den[NI - 1], hq0[0] + v0, hq0[NI - 1] - v0) : Z(0) * den[0] + (NI == 2 ? -den[NI - 1] : real(0));
+          ? expdiff(den[0], den[NI - 1], hq0[0] + v0 - iq0[0].w, hq0[NI - 1] - v0 - iq0[NI - 1].w) : Z(0) * den[0] + (NI == 2 ? -den[NI - 1] : real(0));
 #endif
         if (L.hold > 0) { Rnn += L.hold * n * an0.s; Rpp += L.hold * p * ap0.s; }   // a step in time from this iterate
         // the rows (Poisson, electrons, holes) in the steps of (v, f, g), as in curve.cu
@@ -924,7 +934,7 @@ extern "C" __global__ void transients(Args A) {
 #pragma unroll
           for (int c = 0; c < NU; ++c) {
 #if NI
-            N[0][c] = (c < 3 ? n0_[0][c < 3 ? c : 0] : -Z(c - 3) * den[c < 3 ? 0 : c - 3] * sH) - a00 * M_(0, c);
+            N[0][c] = (c < 3 ? n0_[0][c < 3 ? c : 0] : -Z(c - 3) * ds_[c < 3 ? 0 : c - 3] * sH) - a00 * M_(0, c);
 #else
             N[0][c] = n0_[0][c] - a00 * M_(0, c);
 #endif
@@ -949,21 +959,22 @@ extern "C" __global__ void transients(Args A) {
               if (i == R.first || frozen) { qk[s_] = qv[s_] = 0; for (int c = 0; c < NU; ++c) qa[s_][c] = 0; }
               // the point's volume; for the number half the region's intervals beside it, with the contact's half
               const real own = moving || frozen ? H : H - 2 * ((i == R.first && !(R.contact & 1) ? R.wl : 0.f) + (i == R.last && !(R.contact & 2) ? R.wr : 0.f));
-              const real nl = !moving && i == R.first && R.contact & 1 ? -2 * R.wl * expd(hq0[s_] + Z(s_) * D.v0) : real(0);
-              const real nr = !moving && i == R.last && R.contact & 2 ? -2 * R.wr * expd(hq0[s_] + Z(s_) * vb) : real(0);
+              const Band bl = filled(hq0[s_] + Z(s_) * D.v0, S.ks[s_]), br = filled(hq0[s_] + Z(s_) * vb, S.ks[s_]);
+              const real nl = !moving && i == R.first && R.contact & 1 ? -2 * R.wl * expd(hq0[s_] + Z(s_) * D.v0) * bl.g : real(0);
+              const real nr = !moving && i == R.last && R.contact & 2 ? -2 * R.wr * expd(hq0[s_] + Z(s_) * vb) * br.g : real(0), nr_ = nr * br.s;
               qv[s_] += (double)(own * gain[s_]);
               if (nl > 0) qv[s_] += (double)(nl + 2 * R.wl * R.cref);
               if (nr > 0) qv[s_] += (double)(nr + 2 * R.wr * R.cref);
-              qa[s_][0] += Z(s_) * own * den[s_]; qa[s_][r] += own * den[s_] + nl;
-              const real k = open ? (moving ? D.vol * dti : R.rate * slow) : real(1), F = Fq[s_];
-              const real c1 = den[s_] * q0[s_].c, c0 = Z(s_) * den[s_] * q0[s_].e, t = 1 / (c1 + k * (qa[s_][r] + nr) + fabs(F));
-              cq[s_][0] = (open ? c0 : -Z(s_) * nr) * t; cq[s_][1] = -(den[s_] * q0[s_].o + k * (qa[s_][r] + nr)) * t;
+              qa[s_][0] += Z(s_) * own * ds_[s_]; qa[s_][r] += own * ds_[s_] + nl * bl.s;
+              const real k = open ? (moving ? D.vol * dti : R.rate * slow) : real(1), F = Fq[s_], FS = den[s_] * SUMQ(q0[s_]);
+              const real c1 = den[s_] * q0[s_].c, c0 = Z(s_) * den[s_] * q0[s_].e, t = 1 / (c1 + k * (qa[s_][r] + nr_) + fabs(F));
+              cq[s_][0] = (open ? c0 : -Z(s_) * nr_) * t; cq[s_][1] = -(den[s_] * q0[s_].o + k * (qa[s_][r] + nr_)) * t;
 #pragma unroll
               for (int c = 0; c < NU; ++c)
-                N[r][c] = ((c == 0 ? Z(s_) * F : c == r ? F : real(0)) - k * (qa[s_][c] + (c == 0 ? Z(s_) * nr : c == r ? nr : real(0)))) * t;
+                N[r][c] = ((c == 0 ? Z(s_) * FS : c == r ? FS : real(0)) - k * (qa[s_][c] + (c == 0 ? Z(s_) * nr_ : c == r ? nr_ : real(0)))) * t;
               y[r] = (k * (real)(qv[s_] + qk[s_]) - F) * t;
               const int g_ = REGION(S.ion, s_);
-              const real old = den[s_] * exp(-(eq0[s_] + Z(s_) * ev0)), far = at_x * Z(s_) * vol * dti;
+              const real old = old_[s_], far = at_x * Z(s_) * vol * dti;
               if (i == R.first) for (int q = 0; q < NREG; ++q) kz[q][s_] = 0;
               if (moving) { kz[g_][s_] -= (double)(own * old); tcz[g_] -= far * old; }
               ki[s_] = k; ti[s_] = t;
@@ -971,15 +982,21 @@ extern "C" __global__ void transients(Args A) {
 #if NPAR
               if (tangents) {
                 if (i == R.first) EACH qt[a][s_] = 0;
-                const real D_ = L.dil[g_] * old;
+                // by eta (_x) and by ln ks (_k): the old density, and its change over the step
+                const real dl = eq0[s_] + Z(s_) * ev0, was_s = slope(iq0[s_], dl), up_ = den[s_] * gained(iq0[s_], dl);
+                const real old_x = old * was_s, old_k = old_x - old, up_x = up_ * (was_s - iq0[s_].u), up_k = up_x - up_, dil_ = L.dil[g_];
                 EACH {
                   const real xh = pt[i].x[a][r][w], g1_ = pt[i].dx[a][r][w], g0_ = pt[i].dx[a][0][w];
-                  const real X = moving || frozen ? xh + Z(s_) * pt[i].x[a][0][w] : real(0), of = HAS(P_ION, a) ? A.dreg[((size_t)L.dev * NPAR + a) * NREG + g_] : 0.f;
-                  const real Fd = !moving ? real(0) : F * (X + (HAS(P_MUI, a) ? ds[a * NSEG + si].mui_r[s_] : 0.f)) + c1 * g1_ + c0 * g0_;
-                  qt[a][s_] += (double)(moving ? own * gain[s_] * X : -own * (frozen ? old * X : R.cref * of));
-                  if (nl > 0) qt[a][s_] += (double)(nl * Z(s_) * dd[a].v0 + 2 * R.wl * R.cref * of);
-                  if (nr > 0) qt[a][s_] += (double)(2 * R.wr * R.cref * of);
-                  if (moving) { tc[a] -= far * D_ * X; ty[a][0] += sH * Z(s_) * (gain[s_] + D_) * X; }
+                  const real X = moving || frozen ? xh + Z(s_) * pt[i].x[a][0][w] : real(0);
+                  const real ks_ = HAS(P_SITE, a) ? ds[a * NSEG + si].ks_r[s_] : 0.f, ks1 = HAS(P_SITE, a) && last && i < NP ? ds[a * NSEG + si + 1].ks_r[s_] : ks_;
+                  const real of = HAS(P_ION, a) ? A.dreg[((size_t)L.dev * NPAR + a) * NREG + g_] : 0.f;
+                  const real Fd = !moving ? real(0) : FS * X + F * (HAS(P_MUI, a) ? ds[a * NSEG + si].mui_r[s_] : 0.f) + c1 * g1_ + c0 * g0_ + den[s_] * (by_s[s_][0] * ks_ + by_s[s_][1] * ks1);
+                  qt[a][s_] += (double)(moving ? own * ((up_x - dil_ * old_x) * X + (up_k - dil_ * old_k) * ks_)
+                                              : -own * ((frozen ? old_x * X + old_k * ks_ : R.cref * of) + den[s_] * iq0[s_].u * ks_));
+                  if (nl > 0) qt[a][s_] += (double)(nl * (bl.s * Z(s_) * dd[a].v0 - bl.u * ks_) + 2 * R.wl * R.cref * of);
+                  if (nr > 0) qt[a][s_] += (double)(2 * R.wr * R.cref * of - nr * br.u * ks_);
+                  if (moving) { tc[a] -= far * dil_ * (old_x * X + old_k * ks_); ty[a][0] += sH * Z(s_) * (up_x * X + up_k * ks_); }
+                  else ty[a][0] -= sH * Z(s_) * den[s_] * iq0[s_].u * ks_;
                   ty[a][r] = (k * ((real)qt[a][s_] + (HAS(P_VOL, a) ? dd[a].vol_r * (real)qv[s_] : real(0))) - Fd) * t;
                 }
               }
@@ -1122,16 +1139,19 @@ extern "C" __global__ void transients(Args A) {
 #pragma unroll
               for (int end = 0; end < 2; ++end) if (i == (end ? R.last : R.first)) {
                 const bool contact = R.contact & (end ? 2 : 1);
-                const real c = (end ? R.wr : R.wl) * (contact ? expd(hq0[s_] + Z(s_) * (end ? vb : D.v0)) : den[s_]);
-                const real dl = eq0[s_] + Z(s_) * (contact ? (end ? ev1 : real(0)) : ev0), old = c * exp(-dl), up = -c * expm1(-dl);
+                const double eta = hq0[s_] + Z(s_) * (end ? vb : D.v0);
+                const Band b_ = contact ? filled(eta, S.ks[s_]) : iq0[s_];
+                const real c = (end ? R.wr : R.wl) * (contact ? expd(eta) * b_.g : den[s_]), cs = c * b_.s;
+                const real dl = eq0[s_] + Z(s_) * (contact ? (end ? ev1 : real(0)) : ev0), old = c * kept(b_, dl), up = c * gained(b_, dl);
                 hold[g_] += old; held0[g_] += (double)up;
-                re[g_][3 + s_] += c;
-                if (!contact) re[g_][0] += Z(s_) * c;
-                if (contact && end) late_z[g_] = Z(s_) * c;
+                re[g_][3 + s_] += cs;
+                if (!contact) re[g_][0] += Z(s_) * cs;
+                if (contact && end) late_z[g_] = Z(s_) * cs;
 #if NPAR
                 if (tangents) EACH {
                   const real X = pt[i].x[a][3 + s_][w] + Z(s_) * (contact ? (end ? wr * (real)A.dlane[id].V[a] : pt[0].x[a][0][w]) : pt[i].x[a][0][w]);
-                  te[g_][a] += up * X - L.dil[g_] * old * X;
+                  const real was_s = slope(b_, dl), up_x = up * (was_s - b_.u), old_x = old * was_s, ks_ = HAS(P_SITE, a) ? ds[a * NSEG + si].ks_r[s_] : 0.f;
+                  te[g_][a] += (up_x - L.dil[g_] * old_x) * X + (up_x - up - L.dil[g_] * (old_x - old)) * ks_;
                 }
 #endif
               }
@@ -1209,7 +1229,7 @@ extern "C" __global__ void transients(Args A) {
 #if NI
           if (k < 3) SPECIES {
             const real on_ = moving ? -Z(s_) : 0;
-            Jq[k][s_][0] = on_ * Fq[s_]; Jq[k][s_][1] = on_ * den[s_] * q0[s_].c; Jq[k][s_][2] = on_ * Z(s_) * den[s_] * q0[s_].e;
+            Jq[k][s_][0] = on_ * den[s_] * SUMQ(q0[s_]); Jq[k][s_][3] = on_ * Fq[s_] - Jq[k][s_][0]; Jq[k][s_][1] = on_ * den[s_] * q0[s_].c; Jq[k][s_][2] = on_ * Z(s_) * den[s_] * q0[s_].e;
           }
 #endif
         }
@@ -1411,7 +1431,7 @@ extern "C" __global__ void transients(Args A) {
       for (int k = 0; k < 3; ++k) if (i == at_j[k]) {
         js[k] = CURRENT(k, d0, d1, d2, 1 + x1 + x0, 1 + x2 - x0) + Jm[k][6] - Jm[k][7] + REST_OF(k);
 #if NI
-        SPECIES js[k] += Jq[k][s_][0] * (1 + xq[s_] + Z(s_) * x0) + Jq[k][s_][1] * dq[s_] + Jq[k][s_][2] * d0;
+        SPECIES js[k] += Jq[k][s_][0] * (1 + xq[s_] + Z(s_) * x0) + Jq[k][s_][1] * dq[s_] + Jq[k][s_][2] * d0 + Jq[k][s_][3];
 #endif
       }
       LOAD(i, v, f, g, ev, ef, eg)
@@ -1421,9 +1441,14 @@ extern "C" __global__ void transients(Args A) {
       real eq[NI];
       LOADQ(i, hq, eq, ev)
       SPECIES if (IN(S.ion, s_)) {
-        const real ln = (real)(hq[s_] + Z(s_) * v), dn = xq[s_] + Z(s_) * x0, sn = dens_step(dn, ln < lfl);
-        const real st = sn == dn && sv == x0 ? xq[s_] : sn - Z(s_) * sv;
-        size = fmax(size, fabs(sn) * weight(ln, dn, sn, lfl, D.floor));
+        real ln = (real)(hq[s_] + Z(s_) * v), dn = xq[s_] + Z(s_) * x0, turn = 1;
+#if SITES                                                      // where hardly a site is free, those count
+        const real ks = S.ks[s_], free_ = ks > 0 ? -log(ks) - log1p(ks * exp(fmin(ln, real(80)))) : real(80);
+        if (free_ < lfl) { ln = free_; dn = -dn; turn = -1; }
+#endif
+        const real to = dens_step(dn, ln < lfl);
+        const real st = to == dn && sv == x0 ? xq[s_] : turn * to - Z(s_) * sv;
+        size = fmax(size, fabs(to) * weight(ln, dn, to, lfl, D.floor));
         if (fresh) pt[i].eq1[s_][w] = pt[i].eq[s_][w];
         const double h = hq[s_] + (double)st;
         const real e = eq[s_] + st;

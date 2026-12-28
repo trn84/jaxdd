@@ -8,7 +8,7 @@
 // scale for the region's number. In FP32 what is linear in a small `lap` is so to its last digits:
 // imaginary parts are formed from products that each have one such factor, not as differences.
 //
-// Compiled with NP, NSEG, NLEV, ION_A, ION_C, NREG, NIF, NILEV, SURF, FIELD, NTAB, STAT and REAL as transient.cu.
+// Compiled with NP, NSEG, NLEV, ION_A, ION_C, NREG, NIF, NILEV, SURF, FIELD, NTAB, STAT, SITES, DRIFT and REAL as transient.cu.
 template <class T> struct Complex {
   T re, im;
   INL Complex() {}
@@ -168,12 +168,18 @@ extern "C" __global__ void admittance(Args A) {
 #endif
     const real n = expd(f0 + v0 + S.on) * an0.g, p = expd(g0 - v0 - S.op) * ap0.g, ni2 = S.ni2 * an0.g * ap0.g, fu = S.eps * ih, Fn = n * n0.F, Fp = p * p0.F;
 #if NI
-    Side q0[NI], q1[NI];
-    real den[NI];
+    Side q0[NI];
+    Band iq0[NI];
+    real den[NI], ds_[NI];
     SPECIES {
-      den[s_] = IN(S.ion, s_) && i ? fmax(expd(hq0[s_] + Z(s_) * v0), real(1e-25)) : real(0);
-      if (ON(S.ion, s_) && !frozen) edge(Z(s_) * dv, (real)(hq1[s_] - hq0[s_]), S.mui[s_] * ih, q0[s_], q1[s_]);
-      else q0[s_].F = q0[s_].c = q0[s_].e = q0[s_].o = 0;
+      const float ks1 = last && i < NP ? sg[si + 1].ks[s_] : S.ks[s_];
+      real by[2];
+      iq0[s_] = filled(hq0[s_] + Z(s_) * v0, S.ks[s_]);
+      den[s_] = IN(S.ion, s_) && i ? fmax(expd(hq0[s_] + Z(s_) * v0) * iq0[s_].g, real(1e-25)) : real(0);
+      ds_[s_] = den[s_] * iq0[s_].s;
+      if (ON(S.ion, s_) && !frozen)
+        flow(Z(s_) * dv, (real)(hq1[s_] - hq0[s_]), S.mui[s_] * ih, iq0[s_], filled(hq1[s_] + Z(s_) * v1, ks1), ks1 == S.ks[s_], true, q0[s_], by);
+      else q0[s_] = Side{};
     }
 #endif
     if (i > 0) {
@@ -272,7 +278,7 @@ extern "C" __global__ void admittance(Args A) {
       Rnn += nd * lap; Rpp += pd * lap;
       real ions = 0;
 #if NI
-      SPECIES ions += den[s_];
+      SPECIES ions += ds_[s_];                                 // by eta
 #endif
       // ---- the rows (Poisson, electrons, holes, ions) in (v, f, g, h), and the elimination
       const real sP = 1 / (fl + fu + (nd + pd + ions) * H), sH = H * sP, a00 = fl * sP, c00 = fu * sP;
@@ -298,7 +304,7 @@ extern "C" __global__ void admittance(Args A) {
       N[2][0] = cx(-dT * t2) + u2 * (Rpn - Rpp); N[2][1] = u2 * Rpn; N[2][2] = cx(dT * t2) + u2 * Rpp;
       cx m11 = cx(-(n0.o + SUM(Ln)) * t1) + u1 * Rnn, m22 = cx(-(p0.o + SUM(Lp)) * t2) + u2 * Rpp;   // N11 - c11, N22 - c22
 #if NI
-      SPECIES N[0][3 + s_] = -Z(s_) * den[s_] * sH;
+      SPECIES N[0][3 + s_] = -Z(s_) * ds_[s_] * sH;
 #endif
 #if NIF
       cx ba[3][3], fa[3][3];
@@ -334,9 +340,9 @@ extern "C" __global__ void admittance(Args A) {
           const bool open = ON(S.ion, s_) && !frozen;
           if (i == R.first || frozen) for (int c = 0; c < NU; ++c) qa[s_][c] = 0;
           if (i == R.first) for (int q = 0; q < NREG; ++q) kz[q][s_] = 0;
-          qa[s_][0] += Z(s_) * H * den[s_]; qa[s_][r] += H * den[s_];
+          qa[s_][0] += Z(s_) * H * ds_[s_]; qa[s_][r] += H * ds_[s_];
           const cx k = open ? D.vol * lap : cx(1);
-          const real F = den[s_] * q0[s_].F, c1 = den[s_] * q0[s_].c, c0 = Z(s_) * den[s_] * q0[s_].e;
+          const real F = den[s_] * SUMQ(q0[s_]), c1 = den[s_] * q0[s_].c, c0 = Z(s_) * den[s_] * q0[s_].e;
           const cx kq = k * qa[s_][r];
           const real t = 1 / (c1 + fabs(kq.re) + fabs(kq.im) + fabs(F));
           cq[s_][0] = c0 * t; cq[s_][1] = -(cx(den[s_] * q0[s_].o) + kq) * t;
@@ -395,11 +401,13 @@ extern "C" __global__ void admittance(Args A) {
 #pragma unroll
           for (int end = 0; end < 2; ++end) if (i == (end ? R.last : R.first)) {
             const bool con = R.contact & (end ? 2 : 1);
-            const real c = (end ? R.wr : R.wl) * (con ? expd(hq0[s_] + Z(s_) * (end ? vb : D.v0)) : den[s_]);
+            const double eta = hq0[s_] + Z(s_) * (end ? vb : D.v0);
+            const Band b_ = con ? filled(eta, S.ks[s_]) : iq0[s_];
+            const real c = (end ? R.wr : R.wl) * (con ? expd(eta) * b_.g : den[s_]), cs = c * b_.s;
             hold[g_] += c;
-            re[g_][3 + s_] += cx(c);
-            if (!con) re[g_][0] += cx(Z(s_) * c);
-            if (con && end) late_z[g_] = Z(s_) * c;
+            re[g_][3 + s_] += cx(cs);
+            if (!con) re[g_][0] += cx(Z(s_) * cs);
+            if (con && end) late_z[g_] = Z(s_) * cs;
           }
         }
 #pragma unroll

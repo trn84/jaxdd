@@ -47,7 +47,7 @@
 //
 // Compiled with NP, NSEG, NLEV (trap levels), ION_A and ION_C (1: mobile anions, cations), NREG (their
 // regions), NIF, NILEV, SURF, FIELD, NTAB, STAT (the statistics, device.cu), SITES (1: ions bounded by
-// theirs) and DRIFT (their flux, device.cu), REAL, POISSON_TOL, STOP, SPREAD,
+// theirs) and DRIFT (their flux, device.cu), REAL, POISSON_TOL, STOP, SPREAD, SETTLE,
 // PACK, STEADY (1: no step has a time); DIRECT and HOLD (the
 // steps after which a device's start begins anew, slowly, and its first 1/dt), EASE and EASY (how many
 // steps ease the ions' start, and by how much); NPAR and, with it, P_BAND .. P_MUI, NEAR (the step size
@@ -1849,13 +1849,16 @@ extern "C" __global__ void transients(Args A) {
         if (L.hold < 1) L.hold = 0;
       }
     }
+    const real j = j3 + (mean - Jm[3][7]), base = FREE & 1 ? real(0) : j3 - Jm[3][7];   // at a free left end there is none
+    const real spread = fmax(fmax(fabs(js[0] - base), fabs(js[1] - base)), fabs(js[2] - base));
+    // A small step whose current still differs along the device: another one takes FP32's part of it
+    // out. At the open circuit it does not move the voltage
+    if (ok && !poisson && !tangents && L.stage == 4 && !(at.flags & OC) && L.it < 4 && !(spread < real(SETTLE) * (D.jscale + fabs(j)))) ok = false;
     L.s2 = L.s1; L.s1 = size;
     if (!ok && L.it < (L.slow ? 4 : 1) * A.maxit && !tangents) continue;
     const int it = L.it;
     L.branch &= 15; L.it = 0; L.s1 = L.s2 = real(1e30);
     if (L.stage < 4) { L.stage += L.stage == 2 && lit_oc ? 2 : 1; L.fresh = L.stage == 4; if (L.slow) L.hold = HELD(L.slow); continue; }
-    const real j = j3 + (mean - Jm[3][7]), base = FREE & 1 ? real(0) : j3 - Jm[3][7];   // at a free left end there is none
-    const real spread = fmax(fmax(fabs(js[0] - base), fabs(js[1] - base)), fabs(js[2] - base));
     const double Jx = (FREE ? 0.0 : (double)(D.jn * j)) + D.Gsh * L.Vint, Vx = L.Vint + D.R * Jx;
     A.V[D.first + L.k] = Vx; A.J[D.first + L.k] = (float)Jx;
     if (!ok || !(spread < real(SPREAD) * (D.jscale + fabs(j)))) { L.dev = -1; continue; }  // the rest stays at 0: FP64

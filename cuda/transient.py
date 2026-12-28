@@ -852,7 +852,7 @@ def _moves(c: dict) -> dict:
 
 
 def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=128, real="float",
-             pack=False, stop="((size) < 1e-4)", spread=1e-4, poisson_tol="1e-2",
+             pack=False, stop="((size) < 1e-4)", spread=1e-4, settle=1e-6, poisson_tol="1e-2",
              regs=0, ease=4, easy=5, direct=30, hold=1e9, near=3e-4, wait=1, count=None,
              moves=None, debug=None, laps=None, over=0.0,
              fine=True, ion_flux="electrochemical", emission=False, recycle=None,
@@ -933,7 +933,7 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         raise ValueError("steps that do not start at 0 without a state to start from")
     fn = gpu.function("transients", (
         *shapes, f"-DPOINT={point}", f"-DSTATE={numbers}", f"-DREAL={real}", f"-DPACK={int(pack)}",
-        f"-DPOISSON_TOL={poisson_tol}",
+        f"-DPOISSON_TOL={poisson_tol}", f"-DSETTLE={settle}",
         f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}", f"-DRAD={int(emission)}",
         f"-DEASE={ease}", f"-DEASY={easy}",
         f"-DDIRECT={direct}", f"-DHOLD={hold}", f"-DNEAR={near}", f"-DWAIT={wait}",

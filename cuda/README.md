@@ -172,6 +172,9 @@ that by the grid's error. All devices converge in FP32.
 - Braun's probability, an integral over the pairs' distances, is a table in the logarithm of its rates
   for each layer, made with the arrays (error below 1e-6). SIMsalabim's coarser integration
   (`braun="simss"`) is refused.
+- Where the current still differs by more than 1e-6 of its scale along the device, a converged step takes
+  another Newton step: at reverse bias at the end of a voltage ramp FP32 leaves an error of up to 1e-3
+  of the current otherwise. It is needed so rarely that it costs nothing.
 - A device is solved again in FP64 where a step does not converge or the current differs by more
   than 1e-4 of its scale along the device.
 

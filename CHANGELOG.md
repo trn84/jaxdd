@@ -7,6 +7,13 @@ the API, and says so here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **One free end beside a contact** (`W_L` or `W_R` = `free`, not both): the velocities were taken
+  for the wrong ends. The free surface did not recombine at all, whatever its `S_n` and `S_p`, and
+  the contact lost one of its own two, which then counted as infinite. Films with both ends free
+  and devices between two contacts are as before.
+
 ## [0.8.0] – 2026-12-26
 
 Faster J-V curves on a GPU, AMD's MI50, and a fix of the convergence at a blocking contact beside

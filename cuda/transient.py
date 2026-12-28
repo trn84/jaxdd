@@ -45,8 +45,9 @@ DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR"
 DSEG = np.dtype([(k, "f4") for k in ("on", "op", "mun_r", "mup_r", "eps_r", "kd", "ni2", "dop")])
 DSEG_IONS = np.dtype([(k, "f4") for k in (*DSEG.names, "mu0_r", "mu1_r", "ks0_r", "ks1_r")])
 DLEVEL = np.dtype([(k, "f4") for k in ("cn", "cp", "cn0", "cp0", "nt")])
-DDEV = np.dtype([(k, "f4") for k in ("v0", "vL", "lnL", "lpL", "lnR", "lpR", "R", "Gsh", "vol_r",
-                                     "jn_r")] + [("S_r", "f4", 4)])  # fmt: skip
+DREG = np.dtype([(k, "f4") for k in ("cref_r", "tot_r", "wl", "wr")])
+DDEV = np.dtype([(k, "f4") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR", "R", "Gsh",
+                                     "vol_r", "jn_r")] + [("S_r", "f4", 4)])  # fmt: skip
 DILEVEL = np.dtype([(k, ILEVEL[k]) for k in ("cn", "cp", "e", "c", "nt")])
 STEP = np.dtype([("t", "f8"), ("V", "f8"), ("G", "f4"), ("flags", "i4")])
 OC, RELATIVE, JUMP, FROZEN = 1, 2, 4, 8
@@ -56,7 +57,7 @@ class Args(C.Structure):
     _fields_ = [(k, C.c_uint64) for k in ("pts", "lanes", "dev", "seg", "lev", "h", "G", "step",
                                           "V", "J", "its", "queue", "steps", "reg", "dreg", "ilev",
                                           "ipt", "dilev", "more", "dmore", "tab", "ddev", "dseg",
-                                          "dlev", "dG", "dlane", "dV", "dJ", "state")] + [
+                                          "dlev", "dG", "dh", "dlane", "dV", "dJ", "state")] + [
         (k, C.c_int) for k in ("ndev", "iters", "maxit", "pad")]  # fmt: skip
 
 
@@ -430,9 +431,10 @@ def _tables_of(on, cE, kind) -> tuple[np.ndarray, np.ndarray]:
     return tables[where.ravel()].reshape(n, most, 481, 4), place
 
 
-def _packed_tangents(seg: dict, lev: dict, dev: dict, dG, gen, c: dict) -> dict:
+def _packed_tangents(seg: dict, lev: dict, dev: dict, points: dict, gen, span, c: dict) -> dict:
     """The derivatives of `_packed`'s values, devices x parameters x ..., as the kernel's records.
-    `dG`: the generation's, in the parameters alone that `gen` marks, those that move it."""
+    The generation's and the intervals' (relative to them) in the parameters alone that `gen` and
+    `span` mark, those that move them."""
     (n, m), runs = dev["v0"].shape, c["seg"].shape[1]
     of_seg = DSEG_IONS if "reg" in c else DSEG
     if c["stat"][0]:
@@ -440,7 +442,9 @@ def _packed_tangents(seg: dict, lev: dict, dev: dict, dG, gen, c: dict) -> dict:
     out = {"dseg": np.zeros((n, m, runs), of_seg),
            "ddev": np.zeros((n, m), DDEV),
            "dlev": np.zeros((n, m, *c["lev"].shape[1:]), DLEVEL),
-           "dG": np.ascontiguousarray(dG, "f4"), "gen": np.repeat(gen[None], n, 0)}  # fmt: skip
+           "dG": np.ascontiguousarray(points["G"][:, np.flatnonzero(gen)], "f4"),
+           "dh": np.ascontiguousarray(points["h"][:, np.flatnonzero(span)] / c["h"][:, None], "f4"),
+           "gen": np.repeat(gen[None], n, 0), "span": np.repeat(span[None], n, 0)}  # fmt: skip
     for name, values in (("seg", seg), ("dev", dev)):
         for k in out[f"d{name}"].dtype.names:  # `_r`: relative to the field itself
             v, own = (a[k.removesuffix("_r")] for a in (values, c[name]))
@@ -458,7 +462,10 @@ def _packed_tangents(seg: dict, lev: dict, dev: dict, dG, gen, c: dict) -> dict:
             v = dev[f"int_{k}"]
             out["dilev"][k] = np.where(on.reshape(*on.shape, *[1] * (v.ndim - on.ndim)), v, 0)
     if "reg" in c:
-        out["dreg"] = (dev["reg_cref"] / c["reg"]["cref"][:, None]).astype("f4")
+        out["dreg"] = np.zeros((n, m, *c["reg"].shape[1:]), DREG)
+        for k in DREG.names:
+            v = dev[f"reg_{k.removesuffix('_r')}"]
+            out["dreg"][k] = v / c["reg"][k[:-2]][:, None] if k.endswith("_r") else v
     for k in DLEVEL.names:
         out["dlev"][k] = np.where(c["lev"]["nt"][:, None] > 0, lev[k], 0)
     return out
@@ -478,20 +485,19 @@ def _tangents(b: dict, tangents: list[dict], used, last, c: dict, edges) -> dict
         up, down = (_fields(moved(b, d, s), np, _regions(b)[1], edges) for s in (h, -h))
         seg, lev, dev, points = ({k: (u[k] - v[k]) / (2 * h) for k in u}
                                  for u, v in zip(up, down, strict=True))  # fmt: skip
-        if np.any(points["h"]) or np.any(lev["charged"]) or np.any(dev["dv"]):
-            raise ValueError("not in the prototype: a derivative that moves the grid's intervals, "
-                             "the temperature or a trap's kind")  # fmt: skip
+        if np.any(lev["charged"]):
+            raise ValueError("a derivative that moves a trap's kind")
         for k, v in seg.items():
             which = (np.arange(v.shape[1]) > last[:, :, None]).sum(1)  # each point's run
             if np.any(np.abs(v - v[rows, last][rows, which]) > 1e-6 * np.abs(v).max()):
                 raise ValueError(f"not in the prototype: {k} changing unevenly in a layer")
         all_of.append(({k: v[rows, last] for k, v in seg.items()},
                        {k: v[rows, last][:, :, used] for k, v in lev.items()},
-                       dev, {"G": points["G"]}))  # fmt: skip
+                       dev, points))  # fmt: skip
     seg, lev, dev, points = ({k: np.stack([a[i][k] for a in all_of], 1) for k in all_of[0][i]}
                              for i in range(4))  # fmt: skip
-    gen = points["G"].any((0, 2))
-    return _packed_tangents(seg, lev, dev, points["G"][:, gen], gen, c)
+    span = (np.abs(points["h"]) > 1e-9 * c["h"][:, None]).any((0, 2))
+    return _packed_tangents(seg, lev, dev, points, points["G"].any((0, 2)), span, c)
 
 
 def in_jax(b: dict, shape: Layout) -> tuple[dict, dict, dict, dict]:
@@ -519,9 +525,9 @@ def from_jax(values, shape: Layout, derivatives=None) -> dict:
                 shape.edges, shape.stat)  # fmt: skip
     if derivatives is not None:
         m = shape.moves["NPAR"]
-        gen = np.array([shape.moves["P_GEN"] >> a & 1 for a in range(m)], bool)
-        dG = np.asarray(derivatives[3]["G"][:, np.flatnonzero(gen)])
-        c.update(_packed_tangents(*(host(v) for v in derivatives[:3]), dG, gen, c))
+        gen, span = ([shape.moves[k] >> a & 1 for a in range(m)] for k in ("P_GEN", "P_H"))
+        c.update(_packed_tangents(*(host(v) for v in derivatives[:3]), derivatives[3],
+                                  np.array(gen, bool), np.array(span, bool), c))  # fmt: skip
     return c
 
 
@@ -632,14 +638,14 @@ def _moves(c: dict) -> dict:
             hit |= array[k].reshape(*array.shape[:2], -1).any(2)
         return sum(1 << int(a) for a in np.flatnonzero(hit.any(0)))
 
-    seg, lev, dev, gen = c["dseg"], c["dlev"], c["ddev"], c["gen"].any(0)
+    seg, lev, dev = c["dseg"], c["dlev"], c["ddev"]
+    gen, span = (sum(1 << int(a) for a in np.flatnonzero(c[k].any(0))) for k in ("gen", "span"))
     p = {"P_BAND": bits(seg, "on", "op"), "P_EPS": bits(seg, "eps_r"),
          "P_KD": bits(seg, "kd", "ni2"), "P_DOP": bits(seg, "dop"),
          "P_RATE": bits(lev, "cn", "cp", "cn0", "cp0"), "P_NT": bits(lev, "nt"),
-         "P_VOL": bits(dev, "vol_r"),
-         "P_GEN": sum(1 << int(a) for a in np.flatnonzero(gen))}  # fmt: skip
+         "P_VOL": bits(dev, "vol_r"), "P_GEN": gen, "P_H": span}  # fmt: skip
     if "dreg" in c:
-        p["P_ION"] = sum(1 << int(a) for a in np.flatnonzero(c["dreg"].any((0, 2))))
+        p["P_ION"] = bits(c["dreg"], *DREG.names)
         p["P_MUI"] = bits(seg, "mu0_r", "mu1_r")
         p["P_SITE"] = bits(seg, "ks0_r", "ks1_r")
     if "dmore" in c:
@@ -670,8 +676,9 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
     pack, own = pack and real == "float", _moves(c)
     m = own["NPAR"]
     if m:
-        own |= {k: own[k] | v for k, v in (moves or {}).items() if k not in ("NPAR", "P_GEN")}
-        own["NGEN"] = c["dG"].shape[1]
+        here = ("NPAR", "P_GEN", "P_H")
+        own |= {k: own[k] | v for k, v in (moves or {}).items() if k not in here}
+        own["NGEN"], own["NSPAN"] = c["dG"].shape[1], c["dh"].shape[1]
     count = np.full(n, shape[1]) if count is None else np.asarray(count)
     steps, first = steps.ravel(), np.cumsum(count) - count
     if count.sum() != len(steps):
@@ -733,8 +740,8 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         if m:
             p.update({k: gpu.put(c[k]) for k in ("ddev", "dseg", "dlev", "dreg", "dilev", "dmore")
                       if k in c and c[k].size})  # fmt: skip
-            p.update(dG=gpu.put(c["dG"] if c["dG"].size else np.zeros(1, "f4")),
-                     dlane=gpu.alloc(lanes * 2 * m * 8),
+            p.update({k: gpu.put(c[k]) for k in ("dG", "dh") if c[k].size})
+            p.update(dlane=gpu.alloc(lanes * 2 * m * 8),
                      dV=gpu.put(np.zeros((len(steps), m), "f4")),
                      dJ=gpu.put(np.zeros((len(steps), m), "f4")))  # fmt: skip
         if laps is not None:

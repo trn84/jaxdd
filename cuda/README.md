@@ -210,8 +210,15 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
   differentiated JAX function, and `from_jax` packs them: a few percent of the kernel's time.
 - `solve(..., count=...)` takes devices with different numbers of steps in one call. The longest
   should come first: they would otherwise run on alone at the end.
-- Not possible are derivatives that move the grid's relative intervals (one layer's thickness of
-  several), the temperature, the light of single steps or their voltages.
+- One layer's thickness moves the grid's intervals, each by its own share: they count in the
+  conductances, the volumes, Poisson's equation and the place at which the current's average takes a
+  point. The temperature moves `V_T` and with it every potential. In FP64 both agree with `jax.jvp` to
+  1e-6, in FP32 to 4e-4 of a photocurrent for a thickness and to 1e-5 A/m² per kelvin (1e-2 of a
+  photovoltage for a thickness).
+- For ions bounded by their sites, with the electrochemical flux in time, `jax.jvp` through the JAX
+  solver differs by up to 1e-3 from the kernel's derivatives; finite differences of the JAX solver
+  agree with the kernel's.
+- Not possible are derivatives in the light of single steps or in their voltages.
 
 ## What it does not do
 

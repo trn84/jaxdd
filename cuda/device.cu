@@ -66,7 +66,8 @@ struct DSeg {
 #endif
 };
 struct DLevel { float cn, cp, cn0, cp0, nt; };
-struct DDev { float v0, vL, lnL, lpL, lnR, lpR, R, Gsh, vol_r, jn_r, S_r[4]; };
+struct DDev { float v0, vL, dv, lnL, lpL, lnR, lpR, R, Gsh, vol_r, jn_r, S_r[4]; };
+struct DReg { float cref_r, tot_r, wl, wr; };
 struct DILevel { float cn, cp, e[2], c[2], nt; };
 #if NI
 struct DSegIon : DSeg { float mui_r[2], ks_r[2]; };

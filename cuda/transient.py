@@ -51,6 +51,8 @@ DDEV = np.dtype([(k, "f4") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR
                                      "vol_r", "jn_r")] + [("S_r", "f4", 4)])  # fmt: skip
 DILEVEL = np.dtype([(k, ILEVEL[k]) for k in ("cn", "cp", "e", "c", "nt")])
 STEP = np.dtype([("t", "f8"), ("V", "f8"), ("G", "f4"), ("flags", "i4")])
+#: ... with a factor for a second generation profile
+STEP2 = np.dtype([*((k, STEP[k]) for k in STEP.names), ("G2", "f4"), ("none", "f4")])
 OC, RELATIVE, JUMP, FROZEN = 1, 2, 4, 8
 #: What `one_pass` gives with `emission`
 EMISSION = ("emission", "implied_voc", "demission", "dimplied_voc")
@@ -159,7 +161,11 @@ def _fields(b: dict, xp=np, regions=(), edges=None, free=0) -> tuple[dict, dict,
             seg[f"mu{place}"] = g(("mu_a", "mu_c")[kind]) / MU0
             sites = "ac"[kind] + "_inv"  # 1/N_max
             seg[f"ks{place}"] = g("ion", sites) * N0 if sites in b["ion"] else xp.zeros((n, P))
-    return seg, lev, dev, {"h": g("h"), "G": g("G") / N0}
+    G = [g("G")]
+    if "G2" in b["s"]:  # a second profile, after the first
+        none = xp.zeros((n, 1))
+        G.append(xp.concatenate([none, g("s", "G2"), none], 1))
+    return seg, lev, dev, {"h": g("h"), "G": xp.concatenate(G, 1) / N0}
 
 
 def _free(b: dict) -> int:
@@ -205,8 +211,8 @@ def _splitting(b: dict, xp):
 
     def one(d):
         s, ni = d["s"], d["ni"][1:-1]
-        n, p = _balanced_logs(s["dop"], ni, d["N_c"][1:-1], d["Vt"], d["G"][1:-1], s,
-                              _volumes(s, d["L"]))  # fmt: skip
+        lit = d["G"][1:-1] + s.get("G2", 0.0)
+        n, p = _balanced_logs(s["dop"], ni, d["N_c"][1:-1], d["Vt"], lit, s, _volumes(s, d["L"]))
         return n[0] + p[0] - 2 * jnp.log(ni[0])
 
     keys = ("s", "ni", "N_c", "Vt", "G", "L")
@@ -357,7 +363,7 @@ def layout(b: dict, tangents: list[dict] = ()) -> Layout:
 
 def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np.ndarray]:
     here = {"tq", "tcwe", "ti", "ct", "stat", "a_inv", "c_inv"}
-    if extra := set(b["s"]) - KNOWN - here - FIELD_KEYS - FREE_KEYS:
+    if extra := set(b["s"]) - KNOWN - {"G2"} - here - FIELD_KEYS - FREE_KEYS:
         raise ValueError(f"not in the prototype: {sorted(extra)}")
     free = _free(b)
     where, regions, ends = _regions(b)
@@ -599,11 +605,12 @@ def take(c: dict, idx) -> dict:
     return {k: v[idx] for k, v in c.items()}
 
 
-def program(t, V, oc, G, relative, frozen=False) -> np.ndarray:
+def program(t, V, oc, G, relative, frozen=False, G2=None) -> np.ndarray:
     """The steps (devices x steps) for the kernel: those at t = 0 are steady states, as many as one
     wants (a J-V curve), then come the times. A step is a jump where the light, the circuit or the
-    voltage's slope in time is not the step's before: nothing is extrapolated into it."""
-    s = np.zeros(t.shape, STEP)
+    voltage's slope in time is not the step's before: nothing is extrapolated into it. `G` and `G2`:
+    the factors of the generation profile and of the second one (`genProfile2`)."""
+    s = np.zeros(t.shape, STEP if G2 is None else STEP2)
     s["t"], s["V"], s["G"] = t, np.where(oc, 0.0, V), G
     dt, steady = np.diff(t, axis=1), t[:, 1:] == 0
     if np.any(t[:, 0] != 0) or np.any((dt <= 0) & ~steady):
@@ -618,7 +625,9 @@ def program(t, V, oc, G, relative, frozen=False) -> np.ndarray:
     for back in (1, 2, 3):
         known[:, back:] &= s["V"][:, back:] != s["V"][:, :-back]
     jump[:, 1:] = np.where(steady, oc[:, 1:] | ~known[:, 1:], jump[:, 1:])
-    for v in (oc, G, relative):
+    if G2 is not None:
+        s["G2"] = G2
+    for v in (oc, G, relative, *([] if G2 is None else [s["G2"]])):
         jump[:, 1:] |= v[:, 1:] != v[:, :-1]
     s["flags"] = OC * oc + RELATIVE * relative + JUMP * jump + FROZEN * np.asarray(frozen)
     return s
@@ -771,7 +780,13 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         raise ValueError(f"{len(steps)} steps for devices that take {count.sum()}")
     # The registers do not hold the tangents: what spills of 128 threads (192 without the traps'
     # memory) is what the L1 cache holds
-    steady = not steps["t"].any()
+    steady, lights = not steps["t"].any(), c["G"].shape[1] // P
+    if "G2" in steps.dtype.names and lights == 1:
+        raise ValueError("G2: the devices have no second generation profile")
+    if lights > 1 and "G2" not in steps.dtype.names:
+        one, steps = steps, np.zeros(len(steps), STEP2)
+        for k in STEP.names:
+            steps[k] = one[k]
     kinds, regions = (int(c["kinds"][0]), c["reg"].shape[1]) if "reg" in c else (0, 0)
     species = kinds.bit_count()
     interfaces, ilevels = c["ilev"].shape[1:] if "ilev" in c else (0, 0)
@@ -788,6 +803,7 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         f"-DDRIFT={int(sites and ion_flux == 'modified-drift')}",
         f"-DNLEV={NLEV}", f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
         f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DFREE={free}",
+        f"-DLIGHTS={lights}",
         f"-DSURF={int((c['dev']['S'][:, held] >= 0).any())}",
         f"-DFIELD={int('more' in c)}", f"-DNTAB={c['tab'].shape[1] if 'tab' in c else 0}",
     )  # fmt: skip

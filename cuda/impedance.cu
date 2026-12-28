@@ -67,7 +67,7 @@ extern "C" __global__ void admittance(Args A) {
   const int dev = A.device[r_];
   const Dev D = A.dev[dev];
   const Seg* const sg = A.seg + (size_t)dev * NSEG;
-  const float *const h = A.h + (size_t)dev * (NP + 2), *const Gen = A.G + (size_t)dev * (NP + 2);
+  const float *const h = A.h + (size_t)dev * (NP + 2), *const Gen = A.G + (size_t)dev * (NP + 2) * LIGHTS;
   const double* const y_ = A.state + (size_t)r_ * (NP + 1) * NU;
   const Step at = A.step[r_];
   const cx lap((real)A.laps[2 * f_], (real)A.laps[2 * f_ + 1]);
@@ -199,7 +199,7 @@ extern "C" __global__ void admittance(Args A) {
         const real t = log(kd0) + X_.lb + bessel(bb, db_) - X_.cE;
         const real dL = t + braun(A.tab + ((size_t)dev * NTAB + X_.tab) * TAB * 4, t, slope_t, slope_E);
         const real free_ = 1 / (1 + exp(-dL)), stay = 1 / (1 + exp(dL));
-        const real dP = free_ * stay * (1 + slope_t), loss = kd0 * W_ + (1 - X_.P0) * Gen[i] * at.G;
+        const real dP = free_ * stay * (1 + slope_t), loss = kd0 * W_ + (1 - X_.P0) * made_by(Gen + i, at);
         kd = kd0 * stay;
         by_k = stay * W_ - dP / kd0 * loss;
         by_l = by_r = -dP * loss * db_ * X_.cb / (hm + hi) * (two > 0 ? 1 : two < 0 ? -1 : 0);

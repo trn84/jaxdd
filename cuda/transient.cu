@@ -71,7 +71,7 @@ struct Point {         // a warp's data at one point
   double v[W], f[W], g[W];
   real e[3][W];                        // the changes of (v, f, g) over the present step
   num e1[THREE][W];                    // ... over the step before
-  float h[W], G[W];                    // interval, generation
+  float h[W], G[LIGHTS][W];            // interval, generation
   num m[4][THREE][W];                  // M's rows, s
 #if NLEV
   real o[NLEV][W];                     // each level's occupation at the step's start
@@ -119,6 +119,11 @@ struct LaneTan { double V[NPAR], ref[NPAR]; };               // of the internal 
 #define HAS(P_, a_) (((P_) >> (a_)) & 1u)
 constexpr __device__ int place(u32 bits, int a) { return a == 0 ? 0 : place(bits, a - 1) + (int)HAS(bits, a - 1); }  // among those with one
 #define EACH _Pragma("unroll") for (int a = 0; a < NPAR; ++a)
+#endif
+#if LIGHTS > 1
+#define MADE(i_) (pt[i_].G[0][w] * at.G + pt[i_].G[1][w] * at.G2)
+#else
+#define MADE(i_) (pt[i_].G[0][w] * at.G)
 #endif
 struct Args {
   Point* pts; Lane* lanes;
@@ -190,17 +195,17 @@ extern "C" __global__ void transients(Args A) {
 #if NPAR
         EACH A.dlane[id].V[a] = A.dlane[id].ref[a] = 0;
 #endif
-        const float *h = A.h + (size_t)d * (NP + 2), *G = A.G + (size_t)d * (NP + 2);
+        const float *h = A.h + (size_t)d * (NP + 2), *G = A.G + (size_t)d * (NP + 2) * LIGHTS;
         double x = 0;
 #if FREE                                                       // near the splitting in this light, as n p ~ G,
         const Seg* sg0 = A.seg + (size_t)d * NSEG;             // the majority's level at a contact the contact's
-        const real G0 = A.step[D.first].G;
+        const real G0 = LIT(A.step[D.first]);
         const double less = fmin(D.wr - D.wl, G0 > 0 ? -log((double)G0) : 1e30);
         const bool electrons = FREE & 1 ? D.lnR > D.lpR : D.lnL > D.lpL;
 #endif
         for (int i = 0; i <= NP; ++i) {
           const double v = D.v0 + x * (D.vL - D.v0), ef = D.wl + x * (D.wr - D.wl);
-          pt[i].h[w] = h[i]; pt[i].G[w] = G[i];
+          pt[i].h[w] = h[i]; for (int k = 0; k < LIGHTS; ++k) pt[i].G[k][w] = G[i + k * (NP + 2)];
           pt[i].v[w] = v; pt[i].f[w] = -ef - v; pt[i].g[w] = ef + D.gp + v;
 #if FREE
           while (i > sg0->end) ++sg0;                          // at the potential neutral there
@@ -259,8 +264,8 @@ extern "C" __global__ void transients(Args A) {
 
     const Seg* const sg = A.seg + (size_t)L.dev * NSEG;
     Step at = A.step[D.first + L.k];
-    const bool lit_oc = at.G > 0 && at.flags & OC;             // step 0 is what stage 3 would solve
-    if (L.stage < 4 && at.G > 0 && !L.slow) at.flags = OC;     // the start in light: at the open circuit
+    const bool lit_oc = LIT(at) > 0 && at.flags & OC;             // step 0 is what stage 3 would solve
+    if (L.stage < 4 && LIT(at) > 0 && !L.slow) at.flags = OC;     // the start in light: at the open circuit
 #if FREE                                                       // no current, whatever the voltage
     if (at.flags & OC) { at.V = 0; at.flags &= ~OC; }
 #endif
@@ -474,7 +479,7 @@ extern "C" __global__ void transients(Args A) {
           dL = t + braun(A.tab + ((size_t)L.dev * NTAB + X_.tab) * TAB * 4, t, slope_t, slope_E);
           free_ = 1 / (1 + exp(-dL)); stay = 1 / (1 + exp(dL));
           kd = kd0 * stay; made = X_.P0 + (1 - X_.P0) * free_;
-          const real dP = free_ * stay * (1 + slope_t), loss = kd0 * W_ + (1 - X_.P0) * pt[i].G[w] * at.G;
+          const real dP = free_ * stay * (1 + slope_t), loss = kd0 * W_ + (1 - X_.P0) * MADE(i);
           by_k = stay * W_ - dP / kd0 * loss;
           by_l = by_r = -dP * loss * db_ * X_.cb / (hm + hi) * (two > 0 ? 1 : two < 0 ? -1 : 0);
         } else if (X_.on > 0) made = X_.P0;
@@ -525,7 +530,7 @@ extern "C" __global__ void transients(Args A) {
           for (int o = 0; o < 3; ++o) { const real d = pt[i].dx[a][o][w]; g[a][o] = moving ? d : real(0); }
           Xn[a] = moving ? x1 + x0 : real(0); Xp[a] = moving ? x2 - x0 : real(0); Yn[a] = y1 + y0; Yp[a] = y2 - y0;
           if (HAS(P_H, a)) lam[a] = A.dh[((size_t)L.dev * NSPAN + place(P_H, a)) * (NP + 2) + i];
-          gen[a] = HAS(P_GEN, a) ? A.dG[((size_t)L.dev * NGEN + place(P_GEN, a)) * (NP + 2) + i] * at.G * made : real(0);
+          gen[a] = HAS(P_GEN, a) ? made_by(A.dG + ((size_t)L.dev * NGEN + place(P_GEN, a)) * (NP + 2) * LIGHTS + i, at) * made : real(0);
         }
         EACH {
           const DSeg& e = ds[a * NSEG + si];
@@ -581,7 +586,7 @@ extern "C" __global__ void transients(Args A) {
               }
 #endif
               k += (dkE + an_ * (an0.s * Xn[a] + nc) + ap_ * (ap0.s * Xp[a] + nc) + x_.an * n + x_.ap * p) * W_ - (HAS(P_KD, a) ? (kd + aug) * eni2 : real(0))
-                   - dmade * pt[i].G[w] * at.G + by_l * gl[a] + by_r * g[a][0];
+                   - dmade * MADE(i) + by_l * gl[a] + by_r * g[a][0];
             }
 #endif
             ty[a][0] = moving ? und_ * Xn[a] - upd_ * Xp[a] + (un_ - up_) * nc : nd_ * Xn[a] - pd_ * Xp[a] + (n - p) * nc;
@@ -895,7 +900,7 @@ extern "C" __global__ void transients(Args A) {
         }
 #endif
         real rise = expdiff(n, p, tn - an0.w, tp - ap0.w);                     // n - p, or its change over the step
-        real net_n = pt[i].G[w] * at.G * made - Rn, net_p = pt[i].G[w] * at.G * made - Rp;
+        real net_n = MADE(i) * made - Rn, net_p = MADE(i) * made - Rp;
         if (moving) {
           const real un = n * gone_n, up = p * gone_p;
           rise = un - up; net_n -= dti * un; net_p -= dti * up; Rnn += dti * n * an0.s; Rpp += dti * p * ap0.s;
@@ -1399,7 +1404,7 @@ extern "C" __global__ void transients(Args A) {
 
     // ---- the internal voltage's step, from the current over the last interval
     real step = 0, j3 = 0;
-    if (L.stage == 4 || (!poisson && at.G > 0)) {
+    if (L.stage == 4 || (!poisson && LIT(at) > 0)) {
       // x(NP+1) = wr (1, -1, 1) step: neither ln n nor ln p moves there
       const real h0 = wr * (M_(0, 0) - M_(0, 1) + M_(0, 2)), h1 = wr * (M_(1, 0) - M_(1, 1) + M_(1, 2)), h2 = wr * (M_(2, 0) - M_(2, 1) + M_(2, 2));
       real fix = CURRENT(3, -s[0], -s[1], -s[2], 1 + s[1] + s[0], 1 + s[2] - s[0]) + Jm[3][6] + REST_OF(3);

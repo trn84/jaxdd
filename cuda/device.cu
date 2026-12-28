@@ -80,7 +80,19 @@ struct DSegIon : DSeg { float mui_r[2], ks_r[2]; };
 #define LEFT(i_) ((FREE & 1) && (i_) == 1 ? real(2) : real(1))     // what a point has of the interval before it, in halves
 #define RIGHT(i_) ((FREE & 2) && (i_) == NP ? real(2) : real(1))   // and of the one after it
 #define SURFACE(k_) ((FREE >> ((k_) >> 1)) & 1)                    // S[k_] is a free surface's
-struct Step { double t, V; float G; int flags; };       // flags: OC, RELATIVE to the last open circuit's voltage, JUMP
+#ifndef LIGHTS
+#define LIGHTS 1                        // the generation profiles, each with its own factor by step
+#endif
+#if LIGHTS > 1
+struct Step { double t, V; float G; int flags; float G2, none; };
+#define LIT(at_) ((at_).G + (at_).G2)
+INL real made_by(const float* G, const Step& at) { return G[0] * at.G + G[NP + 2] * at.G2; }
+#else
+struct Step { double t, V; float G; int flags; };
+#define LIT(at_) (at_).G
+INL real made_by(const float* G, const Step& at) { return G[0] * at.G; }
+#endif
+// flags: OC, RELATIVE to the last open circuit's voltage, JUMP
 enum { OC = 1, RELATIVE = 2, JUMP = 4, FROZEN = 8 };                 // JUMP: light or voltage not as the step before goes on
 // m X = z, m eliminated from the unknowns f, g, the ions, v in this order
 template <class T> INL void factor(T m[NU][NU], T low[NU][NU], T* inv) {

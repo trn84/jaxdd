@@ -122,6 +122,9 @@ that by the grid's error. All devices converge in FP32.
   impedance to 4e-7. With `ion_flux="modified-drift"` and less than half as many free sites as ions
   some steps have no solution: the old densities, scaled to keep the ions' number, leave no room. With
   the electrochemical flux none fails, even with one site in fifty free.
+- Devices with a second generation profile (`genProfile2`) take each step's factor of it from
+  `program(..., G2=...)`, as `TVG.G2_frac`: a pulse of another light on a bias light, with derivatives,
+  in steady states too.
 - A free end (`W_L` or `W_R` = `free`) has no contact: its last point's volume reaches to the surface,
   and that point recombines there by the surface's velocities. All devices of a call have the same
   ends free. No current flows, at any voltage, and there is no admittance. With both ends free nothing

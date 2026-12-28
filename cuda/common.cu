@@ -43,13 +43,15 @@ INL void bern(real x, real& B, real& Bm, real& dB, real& dBm) {
 // A carrier's flux over an interval, x the potential's step and d the quasi-Fermi logarithm's,
 // and its derivatives in the steps of the logarithm (c) and of the potential (e) at the far and
 // near end; over the density at its left end (L, for the row of the left point) and at its
-// right end (R). A step common to both ends changes it by the flux itself (the row's sum).
-struct Side { real F, c, e; };
+// right end (R). A step common to both ends changes it by the flux itself (the row's sum), one of
+// the near end alone by F - c = -o, which the difference loses where the far end is far above.
+struct Side { real F, c, e, o; };
 INL void edge(real x, real d, real g, Side& L, Side& R) {
   d = clamp(d, 60);
   real B, Bm, dB, dBm;
   bern(x, B, Bm, dB, dBm);
   const real ed = expm1(d), em = expm1(-d);
+  L.o = g * Bm; R.o = g * B;
   L.F = g * Bm * ed;  L.c = g * Bm * (ed + 1);  L.e = -g * dBm * ed;   // the far end: the right point
   R.F = -g * B * em;  R.c = g * B * (em + 1);   R.e = -g * dB * em;    // the far end: the left point
 }

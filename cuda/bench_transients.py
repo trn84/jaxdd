@@ -3,11 +3,12 @@
     python cuda/bench_transients.py [transients=16384] [distinct=256] [--lanes N] [--regs N]
     python cuda/bench_transients.py 8192 32 --derivatives     # with those in 16 parameters
 
-Two of the committed ZimT inputs, their devices drawn as `validation/transient_bench.py` draws
+Some of the committed ZimT inputs, their devices drawn as `validation/transient_bench.py` draws
 them: the photovoltage after a pulse at the open circuit (`zimt_tpv_light`) and a light pulse on a
 device whose traps are several charged levels (`zimt_trapfiles_photo_light`, without its interface
-traps, which the kernel does not have). The third case (`steady`) is the J-V curves of the latter's
-devices in light, with a series resistance, at external voltages: steps at t = 0. The reference
+traps, which the kernel does not have). The case `steady` is the J-V curves of the latter's
+devices in light, with a series resistance, at external voltages: steps at t = 0. Mobile ions are in
+`zimt_ions_fast_light`, a light pulse. `--case` takes one of them, or another input. The reference
 takes the current from the fluxes (`currDiffInt = 1`), as the kernel does; the integral form's
 differs by the grid's error.
 """
@@ -39,7 +40,7 @@ from jaxdd import (
     solve_transient,
 )
 
-CASES = ("zimt_tpv_light", "zimt_trapfiles_photo_light", "steady")
+CASES = ("zimt_tpv_light", "zimt_trapfiles_photo_light", "zimt_ions_fast_light", "steady")
 
 # What the derivatives are in: a parameter, its layer (None: all of them, or none), and the unit of
 # its step, relative to the parameter (0) or absolute (eV, ohm m^2)
@@ -47,16 +48,17 @@ PARAMETERS = (("k_direct", 1, 0), ("mu_n", 1, 0), ("mu_p", 1, 0), ("eps_r", 1, 0
               ("E_v", 1, 0.1), ("N_c", None, 0), ("N_D", 0, 0), ("N_t_bulk", 1, 0),
               ("C_n_bulk", 1, 0), ("E_t_bulk", 1, 0.1), ("W_L", None, 0.1), ("W_R", None, 0.1),
               ("L", None, 0), ("gen_G", None, 0), ("R_series", None, 1e-3))  # fmt: skip
+IONS = (("N_anion", 1, 0), ("N_cation", 1, 0), ("mu_anion", 1, 0), ("mu_cation", 1, 0))
 
 
-def with_tangents(setups) -> tuple[dict, list[dict]]:
-    """The batch of `setups` and its derivatives in each of `PARAMETERS`, by `jax.jvp`."""
+def with_tangents(setups, parameters=None) -> tuple[dict, list[dict]]:
+    """The batch of `setups` and its derivatives in each of `parameters`, by `jax.jvp`."""
     parts = [device_parameters(s) for s in setups]
     params = jax.tree.map(lambda *v: jnp.stack([jnp.asarray(x, float) for x in v]),
                           *(p for _, p in parts))  # fmt: skip
     make = jax.jit(jax.vmap(lambda p: device_tree(parts[0][0], p)))
     tangents = []
-    for name, layer, unit in PARAMETERS:
+    for name, layer, unit in parameters or PARAMETERS:
         v = params[name]
         step = jnp.full_like(v, unit) if unit else v
         if "bulk_trap_E" in params and name in ("E_t_bulk", "N_t_bulk"):  # the file's levels
@@ -74,7 +76,9 @@ def with_tangents(setups) -> tuple[dict, list[dict]]:
 def derivatives(setups, tvg, gpu, a) -> None:
     """The rate with the derivatives, and these against `jax.jvp` through `solve_transient`."""
     n = len(setups)
-    batch, tangents = with_tangents(setups)
+    ions = float(setups[0].layers[1].raw.get("N_anion", 0)) > 0
+    parameters = PARAMETERS + IONS * ions
+    batch, tangents = with_tangents(setups, parameters)
     batch["curr_diff"] = jnp.ones(n)
     for d in tangents:
         d["curr_diff"] = jnp.zeros(n)
@@ -96,7 +100,7 @@ def derivatives(setups, tvg, gpu, a) -> None:
     @jax.jit
     def reference(batch, stacked):
         def outputs(b):
-            r = solve_transient(b, tvg, ions=False, vint=True)
+            r = solve_transient(b, tvg, ions=ions, vint=True)
             return r.V_ext, r.J_ext
 
         return jax.vmap(lambda d: jax.jvp(outputs, (batch,), (d,))[1], in_axes=(axes,))(stacked)
@@ -105,7 +109,7 @@ def derivatives(setups, tvg, gpu, a) -> None:
     t = time.perf_counter()
     dV, dJ = (np.moveaxis(np.asarray(v), 0, -1) for v in reference(batch, stacked))
     t = time.perf_counter() - t
-    print(f"  with the derivatives in {len(PARAMETERS)} parameters: "
+    print(f"  with the derivatives in {len(parameters)} parameters: "
           f"{a.transients / info['seconds']:.0f} transients/s (jaxdd at batch {n}: {n / t:.1f}); "
           f"{(its == 0).any(1).sum()} unconverged, "
           f"{info['again']} solved again in FP64")  # fmt: skip
@@ -115,7 +119,7 @@ def derivatives(setups, tvg, gpu, a) -> None:
         if own.max() < 1e-3:  # V where it is given, J at the open circuit
             continue
         off = np.where(own > 1e-5 * np.median(own), off / np.maximum(own, 1e-30), 0)
-        worst = " ".join(f"{p[0]} {v:.0e}" for p, v in zip(PARAMETERS, off.max(0), strict=True))
+        worst = " ".join(f"{p[0]} {v:.0e}" for p, v in zip(parameters, off.max(0), strict=True))
         print(f"  d{name} against jaxdd, a curve's largest error over its largest value: "
               f"{np.median(off):.1e} at the median; at most, by parameter: {worst}")  # fmt: skip
 
@@ -136,9 +140,10 @@ def main() -> None:
     p.add_argument("--lanes", type=int, help="per streaming multiprocessor")
     p.add_argument("--regs", type=int, default=0, help="the registers of a thread at most")
     p.add_argument("--derivatives", action="store_true", help="in PARAMETERS; few `distinct`")
+    p.add_argument("--case", action="append", help=f"of {', '.join(CASES)}, or tests/data's")
     a = p.parse_args()
     gpu = Gpu()
-    for case in CASES:
+    for case in a.case or CASES:
         steady = case == "steady"
         setups = variant_setups(CASES[1] if steady else case, a.distinct)
         for layer in (y for s in setups for y in s.layers):

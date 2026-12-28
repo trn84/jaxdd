@@ -1,8 +1,8 @@
 # J-V curves and transients in one CUDA kernel (prototype)
 
 `curve.cu` solves whole J-V curves on an NVIDIA GPU, outside JAX: Poisson's start, the pre-bias,
-every voltage. `transient.cu` takes devices without mobile ions through the steps of a transient,
-or along a J-V curve with charged traps and a series resistance.
+every voltage. `transient.cu` takes devices through the steps of a transient, or along a J-V curve
+with charged traps and a series resistance; mobile ions move with the time or stay at a pre-bias.
 They answer one question: how many devices per second a card can do. jaxdd does not use them, and
 the JAX solver is their reference.
 
@@ -11,7 +11,7 @@ python cuda/bench.py                  # 98304 curves of 2048 devices, and the co
 python cuda/bench.py 49152 1024 --hard   # the devices of validation/hard.py
 python cuda/bench.py 4096 --double    # FP64 throughout, for comparison
 python cuda/bench.py 393216 --lanes 384 --regs 168 --iters 32   # the settings for an A100
-python cuda/bench_transients.py       # two ZimT transients and a J-V curve, 16384 each
+python cuda/bench_transients.py       # three ZimT transients and a J-V curve, 16384 each
 python cuda/bench_transients.py 8192 16 --derivatives   # with the derivatives in 16 parameters
 ```
 
@@ -75,16 +75,18 @@ voltage, is solved again in FP64. This does not catch every error (the 9 devices
 
 ## Transients, and J-V curves with charged traps
 
-`transient.py` solves `jaxdd.solve_transient`'s steps for devices without mobile ions: at a given
-voltage, with a series resistance and a shunt, and at the open circuit; any number of trap levels
-in the bulk, neutral or charged, whose occupation follows in time. 400 points, on the RTX 4070 Ti
+`transient.py` solves `jaxdd.solve_transient`'s steps: at a given voltage, with a series resistance
+and a shunt, and at the open circuit; any number of trap levels in the bulk, neutral or charged,
+whose occupation follows in time; mobile anions, cations or both, alike or not, in one region or
+several, also up to a contact. 400 points, on the RTX 4070 Ti
 SUPER:
 
 | Input, 256 variants | Steps | Kernel, devices/s | JAX solver, batch 256 | Error at most |
 |---|---|---|---|---|
-| `zimt_tpv_light`, a photovoltage | 151 | 19 400 | 159 | 6e-7 V |
-| `zimt_trapfiles_photo_light`, 3 charged levels, a photocurrent | 241 | 11 500 | 77 | 3e-5 of 250 A/m² |
-| the same devices' J-V curve, series resistance | 29 | 53 000 | 329 | 4e-5 of 470 A/m² |
+| `zimt_tpv_light`, a photovoltage | 151 | 21 500 | 159 | 6e-7 V |
+| `zimt_trapfiles_photo_light`, 3 charged levels, a photocurrent | 241 | 12 300 | 77 | 3e-5 of 250 A/m² |
+| `zimt_ions_fast_light`, anions and cations, a photocurrent | 241 | 4500 | 5 (batch 32) | 6e-5 of 260 A/m² |
+| the devices with charged levels, their J-V curve, series resistance | 29 | 57 900 | 329 | 4e-5 of 470 A/m² |
 
 The second input is without its interface traps. The error is against jaxdd with the current taken
 from the fluxes (`currDiffInt = 1`), which is what the kernel does. The integral form differs from
@@ -101,6 +103,14 @@ that by the grid's error. All devices converge in FP32.
   extrapolated in the voltage. In light the first one starts from the open circuit; from the
   steady state with neutral traps at the voltage itself, 1 in 200 curves with dense charged traps
   fails.
+- A start that takes more than 30 Newton steps or loses its numbers begins anew with a pseudo time.
+  Of 2048 devices drawn far apart (mobilities over four decades, transport layers over five, ions
+  and traps over four) none fails, in FP32; without it 1 in 6 did.
+- What neutral traps take is in the Newton step of the voltage. Taken from the last iterate, 1 in 12
+  of those devices does not converge at the open circuit.
+- An ion's row is the sum of the rows from its region's start, in FP64: what all points up to there
+  have gained is the flux beyond, and the last row holds the number. `program(..., frozen=...)`
+  marks steps that hold the ions where they are (`fixIons`), after one at the pre-bias.
 - A device is solved again in FP64 where a step does not converge or the current differs by more
   than 1e-4 of its scale along the device.
 
@@ -117,6 +127,8 @@ bands, traps, work functions, thickness, light, series resistance):
 | `zimt_trapfiles_photo_light` | 1300 | 6e-6 | 6e-2 (`N_c`, 6e-3 of 250 A/m²) |
 | its J-V curve | 13 000 | 7e-6 | 8e-4 (the traps' depth) |
 
+With mobile ions 440 transients/s take the derivatives in 20 parameters, theirs too
+(`zimt_ions_fast_light`: 4e-6 at the median, 2e-3 at most).
 In FP64 throughout no error of the two transients is above 2e-3. The JAX solver with `jax.jvp` makes
 10, 5 and 30 devices/s at the reference's batch of 16, and gains by larger ones. With 9 trap levels,
 200 points and 13 parameters it levels off at 46/s for a photovoltage of 137 steps, where the kernel
@@ -143,10 +155,9 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 
 ## What it does not do
 
-Refused with an error by `curve.cu`, which is the kernel for J-V curves with mobile ions: other statistics than Boltzmann's, interface traps, charged
-traps and trap levels, finite surface recombination, free surfaces, field-dependent mobility and
-generation, Auger, ions bounded by their sites, several ion regions, ions up to a contact, anions
-and cations that differ. It has no external voltage with a series resistance either (`external_voltages` gives
-it from the currents). `transient.cu` has the trap levels and the resistance, but no mobile ions at
-all, and refuses the rest of the list. `curve.cu` has no derivatives, and neither has several GPUs
-or the start's fallback stages.
+Refused with an error by both kernels: other statistics than Boltzmann's, interface traps, finite
+surface recombination, free surfaces, field-dependent mobility and generation, Auger, ions bounded
+by their sites. `curve.cu`, the faster one for J-V curves with alike anions and cations, has no
+charged traps, trap levels, several ion regions, ions up to a contact, series resistance
+(`external_voltages` gives its curves' from the currents) or derivatives: `transient.cu` has. Neither
+runs on several GPUs.

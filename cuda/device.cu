@@ -55,7 +55,8 @@ struct Dev {
   float floor;         // n_floor over N0
   float jscale;        // the current's scale (batch's J_scale) in its unit
   float S[4], both;    // the contacts' recombination velocities (electrons, holes; left, right) in the
-  float pad;           // unit of a mobility over an interval, < 0 infinite; 0: extraction alone has them
+  float gauge;         // unit of a mobility over an interval, < 0 infinite; 0: extraction alone has them. At a free
+                       // end the surface's. `gauge`: which carrier is the majority at the last point, 1 electrons, 2 holes
   int first, count;    // its steps
 };
 // The derivatives in one parameter: of the fields above, _r relative to the field itself
@@ -73,6 +74,12 @@ struct DILevel { float cn, cp, e[2], c[2], nt; };
 struct DSegIon : DSeg { float mui_r[2], ks_r[2]; };
 #define DSeg DSegIon
 #endif
+// Free ends (FREE: 1 the left, 2 the right one): nothing flows over the end's interval, the end point's volume
+// reaches to the surface, whose states recombine. Poisson's equation is then in flux form everywhere.
+#define DEAD(i_) (((FREE & 1) && (i_) == 0) || ((FREE & 2) && (i_) == NP))
+#define LEFT(i_) ((FREE & 1) && (i_) == 1 ? real(2) : real(1))     // what a point has of the interval before it, in halves
+#define RIGHT(i_) ((FREE & 2) && (i_) == NP ? real(2) : real(1))   // and of the one after it
+#define SURFACE(k_) ((FREE >> ((k_) >> 1)) & 1)                    // S[k_] is a free surface's
 struct Step { double t, V; float G; int flags; };       // flags: OC, RELATIVE to the last open circuit's voltage, JUMP
 enum { OC = 1, RELATIVE = 2, JUMP = 4, FROZEN = 8 };                 // JUMP: light or voltage not as the step before goes on
 // m X = z, m eliminated from the unknowns f, g, the ions, v in this order

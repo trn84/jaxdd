@@ -122,6 +122,18 @@ that by the grid's error. All devices converge in FP32.
   impedance to 4e-7. With `ion_flux="modified-drift"` and less than half as many free sites as ions
   some steps have no solution: the old densities, scaled to keep the ions' number, leave no room. With
   the electrochemical flux none fails, even with one site in fifty free.
+- A free end (`W_L` or `W_R` = `free`) has no contact: its last point's volume reaches to the surface,
+  and that point recombines there by the surface's velocities. All devices of a call have the same
+  ends free. No current flows, at any voltage, and there is no admittance. With both ends free nothing
+  fixes the potential, and the balance of one point follows from all others': that row holds the last
+  point's potential instead. The start is then neutral at every point, its Fermi levels split as far
+  as the device needs to recombine what the light generates. Of 1152 stacks drawn far apart (mobilities
+  over four decades, velocities and trap densities over six and three, doping over three, with ions or
+  without, of all three statistics) none fails; from a dark start 1 in 4 did.
+- `solve(..., emission=True)` gives, at every step, the direct recombination over the whole device,
+  the integral of `k n p` that a photoluminescence transient follows, and the voltage it implies; for
+  devices with contacts too. With free ends the implied voltages agree with the JAX solver's to 4e-6 V
+  and the decays to 7e-5 of themselves.
 - An interface's levels couple its two points: the rows of these two points alone have full blocks.
   Of 512 devices with 1e12 to 1e17 such traps per m² of any kind none fails.
 - A finite surface recombination is a factor on the contact's flux, `S/(g·B + S)`: no new unknown, and
@@ -218,12 +230,16 @@ makes 3200/s, and at 158 J-V curves/s, where the kernel makes 24 000/s.
 - For ions bounded by their sites, with the electrochemical flux in time, `jax.jvp` through the JAX
   solver differs by up to 1e-3 from the kernel's derivatives; finite differences of the JAX solver
   agree with the kernel's.
+- The emission's derivatives are within 2e-5 of `jax.jvp`'s in FP32 (2e-3 for the thickness beside one
+  free end), relative to the emission, and hold until it has fallen to about 1e-8 of its start: the
+  changes of the densities over a step are then smaller than what FP32 resolves of them.
+  `real="double"` has them to the end.
 - Not possible are derivatives in the light of single steps or in their voltages.
 
 ## What it does not do
 
-Refused with an error by both kernels: free surfaces. `curve.cu`, the
-faster one for J-V curves with alike anions and cations, has no other statistics than Boltzmann's,
-ions bounded by their sites, charged traps, trap levels, interface traps, finite surface recombination, rates in the field, Auger
-recombination, several ion regions, ions up to a contact, series resistance (`external_voltages`
-gives its curves' from the currents) or derivatives: `transient.cu` has. Neither runs on several GPUs.
+`curve.cu`, the faster one for J-V curves with alike anions and cations, has no other statistics than
+Boltzmann's, ions bounded by their sites, charged traps, trap levels, interface traps, finite surface
+recombination, free ends, rates in the field, Auger recombination, several ion regions, ions up to a
+contact, series resistance (`external_voltages` gives its curves' from the currents) or derivatives:
+`transient.cu` has. Neither runs on several GPUs.

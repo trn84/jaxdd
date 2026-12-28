@@ -27,6 +27,7 @@ DMORE = np.dtype([(k, "f4") for k in ("gn", "gp", "an", "ap", "kln", "klp", "P0"
                                       "cE")])  # fmt: skip
 FIELD_KEYS = {"fn_m", "fn_p", "fp_m", "fp_p", "kln", "klp", "klb", "an", "ap", *(
     f"br_{k}" for k in ("on", "P0", "kind", "lpre", "cE", "bq", "cF", "lkf"))}  # fmt: skip
+FREE_KEYS = {"fs_n", "fs_p", "fs_k", "fs_ni", "gauge", "gauge_on", "gauge_col", "free"}
 #: A region of mobile ions of one species (`Reg` in the kernel)
 REGION = np.dtype([("lc", "f8")] + [(k, "f4") for k in ("cref", "tot", "wl", "wr", "rate")]
                   + [(k, "i4") for k in ("first", "last", "contact")])  # fmt: skip
@@ -39,7 +40,7 @@ LEVEL = np.dtype([(k, "f4") for k in ("cn", "cp", "cn0", "cp0", "nt", "charged")
 DEV = np.dtype([(k, "f8") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR", "wl", "wr", "gp",
                                     "R", "Gsh")]
                + [(k, "f4") for k in ("vol", "jn", "floor", "jscale")]
-               + [("S", "f4", 4), ("both", "f4"), ("pad", "f4")]
+               + [("S", "f4", 4), ("both", "f4"), ("gauge", "f4")]
                + [("first", "i4"), ("count", "i4")])  # fmt: skip
 #: The derivatives in one parameter; `_r`: relative to the field itself
 DSEG = np.dtype([(k, "f4") for k in ("on", "op", "mun_r", "mup_r", "eps_r", "kd", "ni2", "dop")])
@@ -51,13 +52,16 @@ DDEV = np.dtype([(k, "f4") for k in ("v0", "vL", "dv", "lnL", "lpL", "lnR", "lpR
 DILEVEL = np.dtype([(k, ILEVEL[k]) for k in ("cn", "cp", "e", "c", "nt")])
 STEP = np.dtype([("t", "f8"), ("V", "f8"), ("G", "f4"), ("flags", "i4")])
 OC, RELATIVE, JUMP, FROZEN = 1, 2, 4, 8
+#: What `one_pass` gives with `emission`
+EMISSION = ("emission", "implied_voc", "demission", "dimplied_voc")
 
 
 class Args(C.Structure):
     _fields_ = [(k, C.c_uint64) for k in ("pts", "lanes", "dev", "seg", "lev", "h", "G", "step",
                                           "V", "J", "its", "queue", "steps", "reg", "dreg", "ilev",
                                           "ipt", "dilev", "more", "dmore", "tab", "ddev", "dseg",
-                                          "dlev", "dG", "dh", "dlane", "dV", "dJ", "state")] + [
+                                          "dlev", "dG", "dh", "dlane", "dV", "dJ", "state", "E",
+                                          "dE")] + [
         (k, C.c_int) for k in ("ndev", "iters", "maxit", "pad")]  # fmt: skip
 
 
@@ -78,12 +82,13 @@ class Layout(NamedTuple):
     ions: tuple = ()  # `_regions` at each run's last point, the regions, their ends
     edges: np.ndarray = np.zeros(0, int)  # `_interfaces`
     stat: int = 0  # `_statistics`
+    free: int = 0  # `_free`
 
 
-def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, dict]:
+def _fields(b: dict, xp=np, regions=(), edges=None, free=0) -> tuple[dict, dict, dict, dict]:
     """`prepare`'s batch in the kernel's units, FP64: by point (devices x points), by level
     (devices x points x levels), by device, by interval and point. `xp`: NumPy or `jax.numpy`.
-    `edges`: `_interfaces`, devices x interfaces."""
+    `edges`: `_interfaces`, devices x interfaces; `free`: `_free`."""
 
     def g(*keys):
         v = b
@@ -144,15 +149,65 @@ def _fields(b: dict, xp=np, regions=(), edges=None) -> tuple[dict, dict, dict, d
         S = g("s", "ct", "S")
         dev["S"] = xp.where(S >= 0, S * L / (Vt * MU0), -1.0)
         dev["both"] = xp.where(g("s", "ct", "both") > 0, 1.0, 0.0)
+    if free:
+        dev |= _free_fields(b, dev, xp, free)
     if edges is not None and edges.shape[1]:
         dev |= _interface_fields(b, xp, edges)
     if len(regions):
-        dev |= _region_fields(b, xp, regions)
+        dev |= _region_fields(b, xp, regions, free)
         for place, kind in enumerate(sorted({kind for kind, _ in regions})):
             seg[f"mu{place}"] = g(("mu_a", "mu_c")[kind]) / MU0
             sites = "ac"[kind] + "_inv"  # 1/N_max
             seg[f"ks{place}"] = g("ion", sites) * N0 if sites in b["ion"] else xp.zeros((n, P))
     return seg, lev, dev, {"h": g("h"), "G": g("G") / N0}
+
+
+def _free(b: dict) -> int:
+    """Which ends are free surfaces: 1 the left one, 2 the right one; all devices' alike."""
+    on = np.asarray(b["free"], dtype=float) > 0
+    if np.any(on != on[0]):
+        raise ValueError("devices with a free end beside devices with a contact there: a call each")
+    return int(on[0] @ (1, 2))
+
+
+def _free_fields(b: dict, dev: dict, xp, free) -> dict:
+    """A device with a free end: its surfaces' velocities, and the start at the one contact's
+    potential and Fermi level. With none: the electrons' level `wl` and the holes' `wr`, about the
+    middle of the gap, split as `_splitting` has it."""
+    unit = xp.asarray(b["L"], dtype=float) / (xp.asarray(b["Vt"], dtype=float) * MU0)
+    out, S = {}, []
+    for end, place in enumerate((0, -1)):
+        for k, carrier in enumerate("np"):
+            v = xp.asarray(b["s"][f"fs_{carrier}"], dtype=float)[:, place] * unit
+            S.append(v if free >> end & 1 else dev["S"][:, 2 * end + k])
+    out["S"] = xp.stack(S, 1)
+    if free == 1:
+        out |= {"v0": dev["vL"], "wl": dev["wr"]}
+    elif free == 2:
+        out |= {"vL": dev["v0"], "wr": dev["wl"]}
+    else:
+        middle, half = -0.5 * dev["gp"], 0.5 * _splitting(b, xp)
+        out |= {"v0": 0 * dev["v0"], "vL": 0 * dev["v0"], "wl": middle - half, "wr": middle + half}
+        out["gauge"] = xp.asarray(b["s"]["gauge_col"], dtype=float)
+    return out
+
+
+def _splitting(b: dict, xp):
+    """The splitting of the Fermi levels (V_T) at which each device, neutral everywhere, recombines
+    what the light generates: jaxdd's own start between two free ends."""
+    import jax
+    import jax.numpy as jnp
+
+    from jaxdd.solver import _balanced_logs, _volumes
+
+    def one(d):
+        s, ni = d["s"], d["ni"][1:-1]
+        n, p = _balanced_logs(s["dop"], ni, d["N_c"][1:-1], d["Vt"], d["G"][1:-1], s,
+                              _volumes(s, d["L"]))  # fmt: skip
+        return n[0] + p[0] - 2 * jnp.log(ni[0])
+
+    keys = ("s", "ni", "N_c", "Vt", "G", "L")
+    return xp.asarray(jax.vmap(one)({k: b[k] for k in keys}))
 
 
 def _excess(ln_u, kind: str, xp):
@@ -249,7 +304,7 @@ def _interfaces(b: dict) -> np.ndarray:
     return out
 
 
-def _region_fields(b: dict, xp, regions) -> dict:
+def _region_fields(b: dict, xp, regions, free=0) -> dict:
     """Each region's numbers (devices x regions), `reg_` before the names of `REGION`."""
     out = {f"reg_{k}": [] for k in ("lc", "cref", "tot", "wl", "wr", "rate")}
     h, L = xp.asarray(b["h"], dtype=float), xp.asarray(b["L"], dtype=float)
@@ -264,6 +319,11 @@ def _region_fields(b: dict, xp, regions) -> dict:
         inner = m[:, 1:-1]
         wl = xp.sum(inner * (1 - m[:, :-2]) * h[:, :-2], 1) - m[:, 0] * h[:, 0]
         wr = xp.sum(inner * (1 - m[:, 2:]) * h[:, 1:-1], 1) - m[:, -1] * h[:, -2]
+        if free:  # the number is that of the points' volumes
+            volume = 0.5 * (h[:, :-2] + h[:, 1:-1])
+            ends = [0.5 * h[:, k] * (free >> e & 1) for e, k in enumerate((0, -2))]
+            width = xp.sum(inner * volume, 1) + inner[:, 0] * ends[0] + inner[:, -1] * ends[1]
+            cref, wl, wr = xp.where(here, tot / xp.where(here, width, 1.0), 1e-30), 0 * wl, 0 * wr
         for name, v in {"lc": xp.log(cref), "cref": cref, "tot": xp.where(here, tot, 1.0),
                         "wl": wl / 2, "wr": wr / 2,
                         "rate": REST / xp.where(here, width, 1.0) ** 2}.items():  # fmt: skip
@@ -289,18 +349,17 @@ def layout(b: dict, tangents: list[dict] = ()) -> Layout:
         raise ValueError("devices of several structures: their ions differ in their regions")
     if np.any(edges != edges[0]):
         raise ValueError("devices of several structures: their interfaces differ")
-    return Layout(last[0], used, _moves(c), ions, edges[0], _statistics(b))
+    return Layout(last[0], used, _moves(c), ions, edges[0], _statistics(b), _free(b))
 
 
 def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np.ndarray]:
     here = {"tq", "tcwe", "ti", "ct", "stat", "a_inv", "c_inv"}
-    if extra := set(b["s"]) - KNOWN - here - FIELD_KEYS:
+    if extra := set(b["s"]) - KNOWN - here - FIELD_KEYS - FREE_KEYS:
         raise ValueError(f"not in the prototype: {sorted(extra)}")
-    if np.any(np.asarray(b["free"], dtype=float) > 0):
-        raise ValueError("not in the prototype: free ends")
+    free = _free(b)
     where, regions, ends = _regions(b)
     edges = _interfaces(b)
-    fseg, flev, fdev, points = _fields(b, np, regions, edges)
+    fseg, flev, fdev, points = _fields(b, np, regions, edges, free)
     n, P = fseg["on"].shape
     if len(regions):
         fseg["ion"] = where
@@ -328,7 +387,7 @@ def _compact(b: dict, tangents) -> tuple[dict, np.ndarray, np.ndarray, tuple, np
     seg = {k: v[rows, last] for k, v in fseg.items()}
     lev = {k: v[rows, last][:, :, used] for k, v in flev.items()}
     ions = (seg.pop("ion"), regions, ends) if len(regions) else ()
-    c = _packed(seg, lev, fdev, points, last, ions, edges, _statistics(b))
+    c = _packed(seg, lev, fdev, points, last, ions, edges, _statistics(b), free)
     if len(tangents):
         c.update(_tangents(b, tangents, used, last, c, edges))
     return c, last, used, ions, edges
@@ -343,6 +402,7 @@ def _regions(b: dict) -> tuple[np.ndarray, list, np.ndarray]:
     """Where the ions move: by point the kernel's bits (`IN`, `ON`, `REGION`), and the regions,
     each a species (0 anions, 1 cations) and its slot in `prepare`'s batch. A species that no
     device has takes no place."""
+    free = _free(b)
     ion = {k: np.asarray(v, dtype=float) for k, v in b["ion"].items() if k != "free"}
     n, P = np.asarray(b["x"]).shape
     where, regions, place = np.zeros((n, P), "i4"), [], 0
@@ -363,19 +423,19 @@ def _regions(b: dict) -> tuple[np.ndarray, list, np.ndarray]:
         inner = on[:, 1:-1]
         ends[:, r, 0] = 1 + inner.argmax(1)
         ends[:, r, 1] = P - 2 - inner[:, ::-1].argmax(1)
-        ends[:, r, 2] = on[:, 0] + 2 * on[:, -1]
+        ends[:, r, 2] = on[:, 0] + 2 * on[:, -1] if not free else 0
         ends[~on.any(1), r] = -1, -1, 0
     return where, regions, ends
 
 
 def _packed(seg: dict, lev: dict, dev: dict, points: dict, last, ions=(), edges=None,
-            stat=0) -> dict:  # fmt: skip
+            stat=0, free=0) -> dict:  # fmt: skip
     """`_fields`' values at each run's last point as the kernel's records."""
     n, runs = seg["on"].shape
     of_seg = SEG_IONS if ions else SEG
     if stat:
         of_seg = np.dtype([*((k, of_seg[k]) for k in of_seg.names), ("lnc", "f8")])
-    c = {"seg": np.zeros((n, runs), of_seg), "stat": np.repeat(stat, n),
+    c = {"seg": np.zeros((n, runs), of_seg), "stat": np.repeat(stat, n), "free": np.repeat(free, n),
          "lev": np.zeros(lev["nt"].shape, LEVEL),
          "dev": np.zeros(n, DEV), "h": np.asarray(points["h"], "f4"),
          "G": np.asarray(points["G"], "f4")}  # fmt: skip
@@ -482,7 +542,8 @@ def _tangents(b: dict, tangents: list[dict], used, last, c: dict, edges) -> dict
 
     rows, h, all_of = np.arange(len(last))[:, None], 1e-5, []
     for d in tangents:
-        up, down = (_fields(moved(b, d, s), np, _regions(b)[1], edges) for s in (h, -h))
+        up, down = (_fields(moved(b, d, s), np, _regions(b)[1], edges, _free(b))
+                    for s in (h, -h))  # fmt: skip
         seg, lev, dev, points = ({k: (u[k] - v[k]) / (2 * h) for k in u}
                                  for u, v in zip(up, down, strict=True))  # fmt: skip
         if np.any(lev["charged"]):
@@ -506,7 +567,7 @@ def in_jax(b: dict, shape: Layout) -> tuple[dict, dict, dict, dict]:
     import jax.numpy as jnp
 
     edges = np.broadcast_to(shape.edges, (np.shape(b["x"])[0], len(shape.edges)))
-    seg, lev, dev, points = _fields(b, jnp, shape.ions[1] if shape.ions else (), edges)
+    seg, lev, dev, points = _fields(b, jnp, shape.ions[1] if shape.ions else (), edges, shape.free)
     used = np.flatnonzero(shape.used)
     return ({k: v[:, shape.last] for k, v in seg.items()},
             {k: v[:, shape.last][:, :, used] for k, v in lev.items()}, dev, points)  # fmt: skip
@@ -522,7 +583,7 @@ def from_jax(values, shape: Layout, derivatives=None) -> dict:
 
     c = _packed(*(host(v) for v in values), shape.last,
                 shape.ions and (shape.ions[0][0], shape.ions[1], shape.ions[2][0]),
-                shape.edges, shape.stat)  # fmt: skip
+                shape.edges, shape.stat, shape.free)  # fmt: skip
     if derivatives is not None:
         m = shape.moves["NPAR"]
         gen, span = ([shape.moves[k] >> a & 1 for a in range(m)] for k in ("P_GEN", "P_H"))
@@ -581,9 +642,28 @@ def solve(c: dict, steps, gpu: Gpu, again=True, count=None, **options):
             **{**options, "real": "double", "iters": 2}
         )  # fmt: skip
         info["seconds"] += more["seconds"]
-        for k in info.keys() & {"dV", "dJ", "Y"}:
+        for k in info.keys() & {"dV", "dJ", "Y", *EMISSION}:
             info[k][rows] = more[k]
     return V, J, its, info
+
+
+def _emitted(c: dict, E, dE, device) -> dict:
+    """`EMISSION` from the kernel's sums, steps x (at the state, at n p = n_i²), and with their
+    logarithms' derivatives; `device` the steps' device."""
+    dev = c["dev"]
+    L = 2 * np.abs(dev["jn"].astype(float)) * dev["vol"] / (Q * N0)  # `_fields`' units solved for
+    Vt = np.abs(dev["jn"]) * L / (Q * MU0 * N0)
+    ok = E[..., 0] > 0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(ok, np.log(E[..., 0] / E[..., 1]), 0)
+    out = {"emission": 0.5 * N0 * L[device] * E[..., 0], "implied_voc": Vt[device] * ratio}
+    if dE is not None:
+        dL = c["ddev"]["jn_r"].astype(float) + c["ddev"]["vol_r"]
+        dVt = c["ddev"]["jn_r"] + dL
+        out["demission"] = out["emission"][..., None] * (dE[..., 0] + dL[device])
+        out["dimplied_voc"] = (Vt[device][..., None] * (dE[..., 0] - dE[..., 1])
+                               + out["implied_voc"][..., None] * dVt[device])  # fmt: skip
+    return out
 
 
 def _spectra(gpu: Gpu, p: dict, laps, dt, shapes, shape, info, real="float", block=128, lanes=256):
@@ -661,14 +741,17 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
              pack=False, stop="((size) < 1e-4)", spread=1e-4, poisson_tol="1e-2",
              regs=0, ease=4, easy=5, direct=30, hold=1e9, near=3e-4, wait=1, count=None,
              moves=None, debug=None, laps=None, over=0.0,
-             fine=True, ion_flux="electrochemical"):  # fmt: skip
+             fine=True, ion_flux="electrochemical", emission=False):  # fmt: skip
     """`solve` in one precision: a step not converged, and each one after it, has 0 Newton steps.
     With the derivatives (`compact`'s `tangents`): below the step size `near` the next Newton step
     takes them along, for a warp's lanes together: when 1 in `wait` of them is ready. `moves`:
     those of a `Layout`, so that all batches of the structure share one compilation. `laps`: also
     `info["Y"]`, each steady state's `dJ/dV` at these `iω` (`impedance`; `over`: its `dt`), in FP64
     with `fine`: in FP32 its real part is off by up to 3 %. `ion_flux`: that of ions bounded by
-    their sites, `jaxdd.solve_transient`'s."""
+    their sites, `jaxdd.solve_transient`'s. `emission`: also each step's direct recombination,
+    `info["emission"]` = the integral of k n p (1/(m² s)), and the voltage it implies,
+    `info["implied_voc"]` (`jaxdd.solve_states`), 0 where a step did not converge; with
+    derivatives `info["demission"]` and `info["dimplied_voc"]`."""
     if ion_flux not in ("electrochemical", "modified-drift"):
         raise ValueError(f"ion_flux {ion_flux!r}")
     sites = "reg" in c and bool(c["seg"]["ks0"].any() or c["seg"]["ks1"].any())
@@ -690,6 +773,10 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
     species = kinds.bit_count()
     interfaces, ilevels = c["ilev"].shape[1:] if "ilev" in c else (0, 0)
     lanes, iters = lanes or ((192 if steady else 128) if m else 256), iters or (4 if m else 8)
+    free = int(c["free"][0])
+    held = [k for k in range(4) if not free >> k // 2 & 1]  # the contacts' velocities
+    if laps is not None and free:
+        raise ValueError("a device with a free end has no admittance")
     if laps is not None and not steady:
         raise ValueError("the admittance is that of steady states")
     shapes = (
@@ -697,12 +784,13 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
         f"-DSTAT={c['stat'][0]}", f"-DSITES={int(sites)}",
         f"-DDRIFT={int(sites and ion_flux == 'modified-drift')}",
         f"-DNLEV={NLEV}", f"-DION_A={kinds & 1}", f"-DION_C={kinds >> 1}", f"-DNREG={regions}",
-        f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DSURF={int((c['dev']['S'] >= 0).any())}",
+        f"-DNIF={interfaces}", f"-DNILEV={ilevels}", f"-DFREE={free}",
+        f"-DSURF={int((c['dev']['S'][:, held] >= 0).any())}",
         f"-DFIELD={int('more' in c)}", f"-DNTAB={c['tab'].shape[1] if 'tab' in c else 0}",
     )  # fmt: skip
     fn = gpu.function("transients", (
         *shapes, f"-DREAL={real}", f"-DPOISSON_TOL={poisson_tol}", f"-DPACK={int(pack)}",
-        f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}",
+        f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}", f"-DRAD={int(emission)}",
         f"-DEASE={ease}", f"-DEASY={easy}",
         f"-DDIRECT={direct}", f"-DHOLD={hold}", f"-DNEAR={near}", f"-DWAIT={wait}",
         *(f"-D{k}={v}" + "u" * k.startswith("P_") for k, v in own.items()),
@@ -744,6 +832,10 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
             p.update(dlane=gpu.alloc(lanes * 2 * m * 8),
                      dV=gpu.put(np.zeros((len(steps), m), "f4")),
                      dJ=gpu.put(np.zeros((len(steps), m), "f4")))  # fmt: skip
+        if emission:
+            p["E"] = gpu.put(np.zeros((len(steps), 2)))
+            if m:
+                p["dE"] = gpu.put(np.zeros((len(steps), m, 2), "f4"))
         if laps is not None:
             p["state"] = gpu.alloc(len(steps) * (P - 1) * (3 + species) * 8)
         args = Args(**{k: v.value for k, v in p.items()}, ndev=n, iters=iters, maxit=maxit)
@@ -753,6 +845,10 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
                gpu.get(p["its"], shape, "u1"))  # fmt: skip
         if m:
             info["dV"], info["dJ"] = (gpu.get(p[k], (*shape, m), "f4") for k in ("dV", "dJ"))
+        if emission:
+            E = gpu.get(p["E"], (*shape, 2), "f8")
+            dE = gpu.get(p["dE"], (*shape, m, 2), "f4").astype(float) if m else None
+            info |= _emitted(c, E, dE, np.repeat(np.arange(n), count).reshape(shape))
         if laps is not None:
             rows = np.repeat(np.arange(n, dtype="i4"), count)
             p["device"] = gpu.put(rows)

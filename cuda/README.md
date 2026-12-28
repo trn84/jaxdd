@@ -131,6 +131,12 @@ that by the grid's error. All devices converge in FP32.
   within 1e-7 of the JAX solver's, its derivatives within 2e-6. It costs: 2600 decays/s with 6
   derivatives instead of 10 300. Where the photons fall on layers with hardly a minority, a step is
   done only when those densities are at their place too.
+- `solve(..., final=True)` also gives each device's state after its last step, with its derivatives, in
+  `info["final"]`. A call with that array as `initial` goes on from it, its steps made by
+  `program(..., after=True)` with the times since that state: a long programme in pieces, or many
+  programmes from one state. `state_of` makes such an array of a `jaxdd.TransientState`, without
+  derivatives. In FP64 a transient cut in two has the same currents as the whole one, in FP32 the same to
+  5e-5 of 250 A/m² and derivatives as close to FP64's as the whole one's.
 - A free end (`W_L` or `W_R` = `free`) has no contact: its last point's volume reaches to the surface,
   and that point recombines there by the surface's velocities. All devices of a call have the same
   ends free. No current flows, at any voltage, and there is no admittance. With both ends free nothing

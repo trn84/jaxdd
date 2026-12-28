@@ -63,7 +63,7 @@ class Args(C.Structure):
                                           "V", "J", "its", "queue", "steps", "reg", "dreg", "ilev",
                                           "ipt", "dilev", "more", "dmore", "tab", "ddev", "dseg",
                                           "dlev", "dG", "dh", "dlane", "dV", "dJ", "state", "E",
-                                          "dE", "recycle")] + [
+                                          "dE", "recycle", "start", "last")] + [
         (k, C.c_int) for k in ("ndev", "iters", "maxit", "own")]  # fmt: skip
 
 
@@ -605,16 +605,17 @@ def take(c: dict, idx) -> dict:
     return {k: v[idx] for k, v in c.items()}
 
 
-def program(t, V, oc, G, relative, frozen=False, G2=None) -> np.ndarray:
+def program(t, V, oc, G, relative, frozen=False, G2=None, after=False) -> np.ndarray:
     """The steps (devices x steps) for the kernel: those at t = 0 are steady states, as many as one
     wants (a J-V curve), then come the times. A step is a jump where the light, the circuit or the
     voltage's slope in time is not the step's before: nothing is extrapolated into it. `G` and `G2`:
-    the factors of the generation profile and of the second one (`genProfile2`)."""
+    the factors of the generation profile and of the second one (`genProfile2`). `after`: the times
+    are those after a state from which the steps go on (`one_pass`'s `initial`)."""
     s = np.zeros(t.shape, STEP if G2 is None else STEP2)
     s["t"], s["V"], s["G"] = t, np.where(oc, 0.0, V), G
     dt, steady = np.diff(t, axis=1), t[:, 1:] == 0
-    if np.any(t[:, 0] != 0) or np.any((dt <= 0) & ~steady):
-        raise ValueError("not in the prototype: steps that do not start at 0 and rise")
+    if np.any(t[:, 0] < 0 if after else t[:, 0] != 0) or np.any((dt <= 0) & ~steady):
+        raise ValueError("not in the prototype: times that do not start at 0 (or `after`) and rise")
     jump = np.zeros(t.shape, bool)
     jump[:, 1:] = t[:, :-1] == 0  # the first time after the steady state
     slope = np.diff(s["V"], axis=1) / np.where(steady, 1, dt)
@@ -631,6 +632,64 @@ def program(t, V, oc, G, relative, frozen=False, G2=None) -> np.ndarray:
         jump[:, 1:] |= v[:, 1:] != v[:, :-1]
     s["flags"] = OC * oc + RELATIVE * relative + JUMP * jump + FROZEN * np.asarray(frozen)
     return s
+
+
+def _numbers(P, species, regions, NLEV, interfaces, ilevels, m) -> int:
+    """How many numbers a device carries from step to step (`carry` in the kernel)."""
+    point = 3 + species + NLEV + m * (3 * (3 + species) + NLEV) + (m > 0) * 2 * NLEV
+    level = 1 + (m > 0) * (4 + m)
+    return 3 + (species > 0) * regions + 2 * m + (P - 1) * point + interfaces * ilevels * level
+
+
+def state_of(b: dict, c: dict, state) -> np.ndarray:
+    """`one_pass`'s `initial` from a `jaxdd.TransientState` of the batch `b` (`c`: its `compact`).
+    Its derivatives are 0."""
+    n, P = np.shape(b["x"])
+    N, m = c["lev"].shape[2], _moves(c)["NPAR"]
+    vt, V_int = (np.asarray(v, dtype=float).reshape(n) for v in (b["Vt"], state.V_int))
+    run = (np.arange(P) > c["seg"]["end"][:, :, None]).sum(1)[:, : P - 1]  # each point's
+    of = {k: np.take_along_axis(c["seg"][k], run, 1) for k in c["seg"].dtype.names if k != "ion"
+          and c["seg"][k].ndim == 2}  # fmt: skip
+    V, dn, dp = (np.asarray(v, dtype=float)[:, : P - 1] for v in (state.V, state.n, state.p))
+    v = V - 0.5 * np.asarray(b["left_elec"], dtype=float).reshape(n, 1) * V_int[:, None]
+    v = v / vt[:, None]
+    ln = [np.log(np.maximum(d, 1e-300) / N0) for d in (dn, dp)]
+    if c["stat"][0]:
+        ln = [u + _excess(u - of["lnc"], STATISTICS[c["stat"][0]], np) for u in ln]
+    rows = [v, ln[0] - v - of["on"], ln[1] + v + of["op"]]
+    kinds = int(c["kinds"][0]) if "kinds" in c else 0
+    where = np.take_along_axis(c["seg"]["ion"], run, 1) if kinds else None
+    for place, kind in enumerate(k for k in range(2) if kinds >> k & 1):
+        d = np.asarray((state.anion, state.cation)[kind], dtype=float)[:, : P - 1] / N0
+        on, z = (where >> 8 * place & 1) > 0, 1 - 2 * kind
+        u = np.where(on, d, 1.0)
+        rows.append(np.where(on, np.log(u) - np.log1p(-u * of[f"ks{place}"]) - z * v, 0.0))
+
+    def signed(f):  # an occupation near 1 by what lacks
+        return np.where(f > 0.5, f - 1, f)
+
+    Nt = np.asarray(b["s"]["Nt"], dtype=float).reshape(n, P - 2, -1)
+    used = np.flatnonzero((Nt > 0).any((0, 1)))
+    f = np.asarray(state.f_bulk, dtype=float).reshape(n, P - 2, -1)[:, :, used]
+    rows += [np.pad(signed(f[:, :, k]), ((0, 0), (1, 0))) for k in range(N)]
+    kinds = kinds.bit_count()
+    each = 3 + kinds + N + m * (3 * (3 + kinds) + N) + (m > 0) * 2 * N
+    points = np.zeros((n, P - 1, each))
+    points[:, :, : len(rows)] = np.stack(rows, 2)
+    regions = c["reg"].shape[1] if kinds else 0
+    head = np.zeros((n, 3 + regions + 2 * m))
+    Jx = np.asarray(state.J_ext, dtype=float).reshape(n)
+    head[:, 0], head[:, 1] = V_int, V_int + Jx * np.asarray(b["R_series"], dtype=float).reshape(n)
+    head[:, 2] = 1e30  # no time since: the occupations are the step's end's
+    out = [head, points.reshape(n, -1)]
+    if "ilev" in c:
+        edges, (K, N) = _interfaces(b), c["ilev"].shape[1:]
+        f = np.asarray(state.f_interface, dtype=float).reshape(n, P - 1, -1)
+        at = np.take_along_axis(f, np.maximum(edges, 0)[:, :, None], 1)
+        levels = np.zeros((n, K, N, 1 + (m > 0) * (4 + m)))
+        levels[..., 0] = signed(at)
+        out.append(levels.reshape(n, -1))
+    return np.concatenate(out, 1)
 
 
 def solve(c: dict, steps, gpu: Gpu, again=True, count=None, **options):
@@ -653,11 +712,14 @@ def solve(c: dict, steps, gpu: Gpu, again=True, count=None, **options):
         V[rows], J[rows], its[rows], more = one_pass(
             take(c, left), steps[rows], gpu, count=some,
             **{**options, "real": "double", "iters": 2,
-               **({"recycle": recycle[left]} if np.ndim(recycle) == 3 else {})}
+               **({"recycle": recycle[left]} if np.ndim(recycle) == 3 else {}),
+               **({} if options.get("initial") is None else {"initial": options["initial"][left]})}
         )  # fmt: skip
         info["seconds"] += more["seconds"]
         for k in info.keys() & {"dV", "dJ", "Y", *EMISSION}:
             info[k][rows] = more[k]
+        if "final" in info:
+            info["final"][left] = more["final"]
     return V, J, its, info
 
 
@@ -755,7 +817,8 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
              pack=False, stop="((size) < 1e-4)", spread=1e-4, poisson_tol="1e-2",
              regs=0, ease=4, easy=5, direct=30, hold=1e9, near=3e-4, wait=1, count=None,
              moves=None, debug=None, laps=None, over=0.0,
-             fine=True, ion_flux="electrochemical", emission=False, recycle=None):  # fmt: skip
+             fine=True, ion_flux="electrochemical", emission=False, recycle=None,
+             initial=None, final=False):  # fmt: skip
     """`solve` in one precision: a step not converged, and each one after it, has 0 Newton steps.
     With the derivatives (`compact`'s `tangents`): below the step size `near` the next Newton step
     takes them along, for a warp's lanes together: when 1 in `wait` of them is ready. `moves`:
@@ -767,7 +830,10 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
     `info["implied_voc"]` (`jaxdd.solve_states`), 0 where a step did not converge; with
     derivatives `info["demission"]` and `info["dimplied_voc"]`. `recycle`: photon recycling as
     `jaxdd.solve_transient` has it, a matrix over the interior points for all or one per device; it
-    does not move with the parameters."""
+    does not move with the parameters. `final`: also `info["final"]`, each device's state after its
+    last step with its derivatives (NaN where a step did not converge), from which `initial` goes
+    on, the times of `steps` counted from it (`program(..., after=True)`); `state_of` makes one of
+    a `jaxdd.TransientState`."""
     if ion_flux not in ("electrochemical", "modified-drift"):
         raise ValueError(f"ion_flux {ion_flux!r}")
     sites = "reg" in c and bool(c["seg"]["ks0"].any() or c["seg"]["ks1"].any())
@@ -822,8 +888,13 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
                   + (recycle is not None) * size + species * of_ion
                   + (species > 0) * regions * (3 + species) * size
                   + (m > 0) * size * ((9 + 3 * species) * m + NLEV * (2 + m)))  # fmt: skip
+    numbers = _numbers(P, species, regions, NLEV, interfaces, ilevels, m)
+    if initial is not None and np.shape(initial) != (n, numbers):
+        raise ValueError(f"initial: {numbers} numbers for each of {n} devices, as `final`'s")
+    if initial is None and np.any(steps["t"][first] != 0):
+        raise ValueError("steps that do not start at 0 without a state to start from")
     fn = gpu.function("transients", (
-        *shapes, f"-DPOINT={point}", f"-DREAL={real}", f"-DPACK={int(pack)}",
+        *shapes, f"-DPOINT={point}", f"-DSTATE={numbers}", f"-DREAL={real}", f"-DPACK={int(pack)}",
         f"-DPOISSON_TOL={poisson_tol}",
         f"-DSPREAD={spread}", f"-DSTEADY={int(steady)}", f"-DRAD={int(emission)}",
         f"-DEASE={ease}", f"-DEASY={easy}",
@@ -865,6 +936,10 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
             p["E"] = gpu.put(np.zeros((len(steps), 2)))
             if m:
                 p["dE"] = gpu.put(np.zeros((len(steps), m, 2), "f4"))
+        if initial is not None:
+            p["start"] = gpu.put(np.ascontiguousarray(initial, "f8"))
+        if final:
+            p["last"] = gpu.put(np.full((n, numbers), np.nan))
         if recycle is not None:
             p["recycle"] = gpu.put(recycle)
         if laps is not None:
@@ -877,6 +952,8 @@ def one_pass(c: dict, steps, gpu: Gpu, lanes=None, iters=None, maxit=100, block=
                gpu.get(p["its"], shape, "u1"))  # fmt: skip
         if m:
             info["dV"], info["dJ"] = (gpu.get(p[k], (*shape, m), "f4") for k in ("dV", "dJ"))
+        if final:
+            info["final"] = gpu.get(p["last"], (n, numbers), "f8")
         if emission:
             E = gpu.get(p["E"], (*shape, 2), "f8")
             dE = gpu.get(p["dE"], (*shape, m, 2), "f4").astype(float) if m else None

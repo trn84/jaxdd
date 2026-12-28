@@ -146,8 +146,50 @@ struct Args {
   double* state;                       // 0, or room for each step's: impedance.cu's
   double* E; float* dE;                // RAD: what recombines directly, and what would in the dark, by step
   const float* recycle;                // RECYCLE: which share of point j's photons point i takes, i first
+  const double* start; double* last;   // 0, or STATE numbers per device: where it starts, where it ends
   int ndev, iters, maxit, own;         // own: a matrix for each device
 };
+
+// What a device carries from one step to the next, `STATE` numbers in one order, out of the lane or into it
+INL void pass(double*& z, double& x, bool in) { if (in) x = *z; else *z = x; ++z; }
+INL void pass(double*& z, float& x, bool in) { if (in) x = (float)*z; else *z = x; ++z; }
+INL void carry(double* z, bool in, Lane& L, LaneTan* tan, Point* pt, IPoint* it_, int w) {
+  pass(z, L.Vint, in); pass(z, L.Vref, in); pass(z, L.was, in);
+#if NI
+  for (int q = 0; q < NREG; ++q) pass(z, L.dil[q], in);
+#endif
+#if NPAR
+  for (int a = 0; a < NPAR; ++a) { pass(z, tan->V[a], in); pass(z, tan->ref[a], in); }
+#endif
+  for (int i = 0; i <= NP; ++i) {
+    Point& P = pt[i];
+    pass(z, P.v[w], in); pass(z, P.f[w], in); pass(z, P.g[w], in);
+#if NI
+    SPECIES pass(z, P.q[s_][w], in);
+#endif
+#if NLEV
+    for (int l = 0; l < NLEV; ++l) pass(z, P.o[l][w], in);
+#endif
+#if NPAR
+    for (int a = 0; a < NPAR; ++a) for (int o = 0; o < NU; ++o) { pass(z, P.x[a][o][w], in); pass(z, P.dx[a][o][w], in); pass(z, P.sx[a][o][w], in); }
+#if NLEV
+    for (int l = 0; l < NLEV; ++l) {
+      pass(z, P.ko[0][l][w], in); pass(z, P.ko[1][l][w], in);
+      for (int a = 0; a < NPAR; ++a) pass(z, P.xo[l][a][w], in);
+    }
+#endif
+#endif
+  }
+#if NIF
+  for (int k = 0; k < NIF; ++k) for (int l = 0; l < NILEV; ++l) {
+    pass(z, it_[k].o[l][w], in);
+#if NPAR
+    for (int j = 0; j < 4; ++j) pass(z, it_[k].ko[j][l][w], in);
+    for (int a = 0; a < NPAR; ++a) pass(z, it_[k].xo[l][a][w], in);
+#endif
+  }
+#endif
+}
 
 // Point I_ at the start of the pass: as stored, or at a new step the last ones extrapolated
 #define LOAD(I_, V_, F_, G_, EV_, EF_, EG_)                                                  \
@@ -177,6 +219,16 @@ struct Args {
   }
 #endif
 
+#if NPAR
+#define TAN_ (A.dlane + id)
+#else
+#define TAN_ ((LaneTan*)0)
+#endif
+#if NIF
+#define IT_ it_
+#else
+#define IT_ ((IPoint*)0)
+#endif
 extern "C" __global__ void transients(Args A) {
   const int id = blockIdx.x * blockDim.x + threadIdx.x, w = id & 31;
   Point* const pt = A.pts + (size_t)(id >> 5) * (NP + 1);      // pt[i]: point i (0: h alone)
@@ -241,6 +293,10 @@ extern "C" __global__ void transients(Args A) {
         }
         for (int r = 0; r < NREG; ++r) L.dil[r] = 0;
 #endif
+        if (A.start) {                                         // from a state: at once in its first step
+          carry((double*)A.start + (size_t)d * STATE, true, L, TAN_, pt, IT_, w);
+          L.stage = 4; L.fresh = 1; L.Th[0] = 0;
+        }
       }
     }
 #if NPAR
@@ -1892,10 +1948,13 @@ extern "C" __global__ void transients(Args A) {
     if (moving && !(L.was > 0)) L.Th[0] = 0;                   // the steady state is time 0
     for (int o = 3; o > 0; --o) L.Th[o] = L.Th[o - 1];
     L.Th[0] = moving ? at.t : at.V;
-    L.nh = L.k == 0 ? 0 : at.flags & JUMP ? 1 : (L.nh < 3 ? L.nh + 1 : 3);
+    L.nh = L.k == 0 && !A.start ? 0 : at.flags & JUMP ? 1 : (L.nh < 3 ? L.nh + 1 : 3);
     L.was = dti;
     L.fresh = 1;
-    if (++L.k == D.count) L.dev = -1;
+    if (++L.k == D.count) {
+      if (A.last) carry(A.last + (size_t)L.dev * STATE, false, L, TAN_, pt, IT_, w);
+      L.dev = -1;
+    }
   }
   A.lanes[id] = L;
   if (done_steps) atomicAdd(A.steps, done_steps);
